@@ -3692,8 +3692,10 @@ static void model_make(pc::Held &r, const pc::Draw &d, const struct ps2_vu_shade
     /* the words no term below writes are 0: qword 1's (the count and the
      * packed word, model_tag's and the batch's), the light's w, qword 14's
      * w and qword 15's x. the tags, 16 and 17, are model_tag's */
-    w[4] = w[5] = w[6] = w[7] = 0;
+    w[4] = w[5] = w[6] = 0;
     w[43] = w[59] = w[60] = 0;
+    /* an env map's u and v, VU1's of each corner's normal */
+    w[7] = shade->env ? 1 : 0;
     /* the fog's terms, as send_vu gives strip.vsm them */
     h[0] = r.fog.density;
     h[1] = fogged ? 1.0F : 0.0F;

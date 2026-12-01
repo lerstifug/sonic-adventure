@@ -873,6 +873,7 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
             continue;
         }
         w.shade.corner_offsets = w.unlit_offsets;
+        w.shade.env = w.env;
         /* SA1's shade, as the walk's: a meshset under SA_MAT_WHITE leaves
          * the draw's points white for itself and each meshset after it. a
          * point's color is its entry's: white where a meshset that blends
@@ -912,9 +913,10 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
             ps2_models_blend_why[w.env ? 0 : offset_counts ? 1 : 3]++;
         }
         /* a blend's palette offset over its texture goes from the cache
-         * too, by VU1's second pass (gs.cpp's ps2_vu_batch_later) */
+         * too, by VU1's second pass (gs.cpp's ps2_vu_batch_later), and an
+         * env map's u and v are VU1's, of each corner's normal */
         offset_pass = offset_counts && drawn.blend && !w.unlit_offsets;
-        if ((!offset_counts || offset_pass) && !w.env && set->nbMesh <= MODELS_TAKE) {
+        if ((!offset_counts || offset_pass) && set->nbMesh <= MODELS_TAKE) {
             const struct models_kept *k = models_kept_for(model, set, shape, cull, &w);
 
             if (k && k->count <= 1024) {

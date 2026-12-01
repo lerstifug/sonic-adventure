@@ -15,7 +15,10 @@
 ;   1       x: the corners' count, an integer; y: 1 where they come
 ;           packed, as the model cache keeps them (gs.cpp's ps2_vu_pack),
 ;           else 0; z: 1 for a blend's offset pass, whose corners each take
-;           their palette entry's offset for their color, else 0
+;           their palette entry's offset for their color, else 0; w: 1
+;           for an env map's, whose corners' u and v are each its normal's
+;           x and y turned to view space by the matrix, times 127.5, plus
+;           127.5, as the walk's, else 0
 ;   2-5     the model's matrix, Ninja's rows: a point is a row times it
 ;   6       the screen's scale: focal x, focal y, the depth's most, and one
 ;           less highlighted
@@ -153,8 +156,27 @@ model_corner:
         NOP                     lq VF10, 0(VI04)
         NOP                     lq VF16, 1(VI04)
         NOP                     lq VF30, 2(VI04)
+        NOP                     ilw.w VI08, 1(VI02)
         NOP                     NOP
         NOP                     NOP
+        NOP                     ibeq VI08, VI00, model_place
+        NOP                     NOP
+; an env map's u and v, of the normal in view space (qword 1's w)
+        mulax.xy ACC, VF01, VF16x NOP
+        madday.xy ACC, VF02, VF16y NOP
+        maddz.xy VF30, VF03, VF16z NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        mulx.xy VF30, VF30, VF20x NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        addx.xy VF30, VF30, VF20x NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+model_place:
         mulax ACC, VF01, VF10x  NOP
         madday ACC, VF02, VF10y NOP
         maddaz ACC, VF03, VF10z NOP

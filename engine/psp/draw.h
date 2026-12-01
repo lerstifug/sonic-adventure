@@ -166,6 +166,9 @@ struct ps2_vu_shade {
     float add[4];   /* and what adds to each, of 255 */
     /* a highlight takes each corner's offset, not the palette's */
     int corner_offsets;
+    /* an env map's: each corner's u and v are its normal's, turned by the
+     * model's matrix to view space, as the walk's (model.vsm) */
+    int env;
 };
 float *ps2_vu_open(const struct psp_state *state, const struct ps2_vu_shade *shade);
 /* a batch of count corners as ps2_vu_open's room holds them, from the
