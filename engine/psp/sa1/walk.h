@@ -220,14 +220,21 @@ static float walk_density(const NJS_MODEL *model, const NJS_MESHSET *set)
         const NJS_COLOR *uv;
         float density;
     } kept[WALK_DENSITIES];
+    /* two ways a slot: a stage's meshsets meet by their addresses' hash
+     * often enough that one way made each again by turns, by the FPU's
+     * floats, where a double is libgcc's */
     uint32_t slot = ((uint32_t)(uintptr_t)set >> 2) * 2654435761U >> 20 & (WALK_DENSITIES - 1);
     const Sint16 *at = set->meshes;
     uint32_t points = (uint32_t)model->nbPoint, corner = 0;
-    double texels = 0.0, area = 0.0;
+    float texels = 0.0F, area = 0.0F;
 
-    if (kept[slot].set == set && kept[slot].uv == set->vertuv) {
-        return kept[slot].density;
+    for (uint32_t way = 0; way < 2; way++) {
+        if (kept[slot ^ way].set == set && kept[slot ^ way].uv == set->vertuv) {
+            return kept[slot ^ way].density;
+        }
     }
+    /* the older way goes: the first moves to the second */
+    kept[slot ^ 1] = kept[slot];
     for (uint32_t p = 0; set->vertuv && p < set->nbMesh; p++) {
         uint32_t n;
         int reversed;
@@ -237,7 +244,7 @@ static float walk_density(const NJS_MODEL *model, const NJS_MESHSET *set)
             uint32_t i[3] = {(uint16_t)at[k - 2], (uint16_t)at[k - 1], (uint16_t)at[k]};
             const NJS_COLOR *uv = &set->vertuv[corner + k - 2];
             const NJS_POINT3 *a, *b, *c;
-            double ex, ey, ez, fx, fy, fz, cx, cy, cz;
+            float ex, ey, ez, fx, fy, fz, cx, cy, cz;
 
             if (i[0] >= points || i[1] >= points || i[2] >= points) {
                 continue;
@@ -248,16 +255,16 @@ static float walk_density(const NJS_MODEL *model, const NJS_MESHSET *set)
             ex = b->x - a->x, ey = b->y - a->y, ez = b->z - a->z;
             fx = c->x - a->x, fy = c->y - a->y, fz = c->z - a->z;
             cx = ey * fz - ez * fy, cy = ez * fx - ex * fz, cz = ex * fy - ey * fx;
-            area += sqrt(cx * cx + cy * cy + cz * cz);
-            texels += fabs((double)(uv[1].tex.u - uv[0].tex.u) * (uv[2].tex.v - uv[0].tex.v) -
-                           (double)(uv[2].tex.u - uv[0].tex.u) * (uv[1].tex.v - uv[0].tex.v));
+            area += sqrtf(cx * cx + cy * cy + cz * cz);
+            texels += fabsf((float)(uv[1].tex.u - uv[0].tex.u) * (float)(uv[2].tex.v - uv[0].tex.v) -
+                            (float)(uv[2].tex.u - uv[0].tex.u) * (float)(uv[1].tex.v - uv[0].tex.v));
         }
         at += n;
         corner += n;
     }
     kept[slot].set = set;
     kept[slot].uv = set->vertuv;
-    kept[slot].density = area > 0.0 && texels > 0.0 ? (float)sqrt(texels / area) : 0.0F;
+    kept[slot].density = area > 0.0F && texels > 0.0F ? sqrtf(texels / area) : 0.0F;
     return kept[slot].density;
 }
 #endif
