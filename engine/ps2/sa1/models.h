@@ -756,19 +756,34 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
     ps2_models_drawn++;
     ps2_models_points += count_points;
     /* the model's ball in view space, as the walk finds it: within the
-     * raster's reach of the frame on each side, its strips go as they are */
-    for (uint32_t i = 0; i < count_points; i++) {
-        float dx = points[i].x - c->x, dy = points[i].y - c->y, dz = points[i].z - c->z;
-        float apart = dx * dx + dy * dy + dz * dz;
-        const uint32_t *bits = (const uint32_t *)&points[i];
+     * raster's reach of the frame on each side, its strips go as they are.
+     * the shape's hash goes by a lane for each word of a point and of its
+     * normal, side by side in the EE's two pipes where one chain waits on
+     * each step, each lane FNV-1a's multiply: lanes of models_mix's rotate
+     * alone lose a word to its like 32 points on, so a shape motion went
+     * unseen, and its batches, made of the shape before, stood */
+    {
+        const uint32_t *bits = (const uint32_t *)points;
+        const uint32_t *nbits = (const uint32_t *)model->normals;
+        uint32_t px = shape, py = shape, pz = shape, nx = shape, ny = shape, nz = shape;
 
-        far = apart > far ? apart : far;
-        shape = models_mix(models_mix(models_mix(shape, bits[0]), bits[1]), bits[2]);
-        if (model->normals) {
-            const uint32_t *nbits = (const uint32_t *)&model->normals[i];
+        for (uint32_t i = 0; i < count_points; i++) {
+            float dx = points[i].x - c->x, dy = points[i].y - c->y, dz = points[i].z - c->z;
+            float apart = dx * dx + dy * dy + dz * dz;
 
-            shape = models_mix(models_mix(models_mix(shape, nbits[0]), nbits[1]), nbits[2]);
+            far = apart > far ? apart : far;
+            px = (px ^ bits[3 * i]) * 16777619U;
+            py = (py ^ bits[3 * i + 1]) * 16777619U;
+            pz = (pz ^ bits[3 * i + 2]) * 16777619U;
         }
+        if (nbits) {
+            for (uint32_t i = 0; i < count_points; i++) {
+                nx = (nx ^ nbits[3 * i]) * 16777619U;
+                ny = (ny ^ nbits[3 * i + 1]) * 16777619U;
+                nz = (nz ^ nbits[3 * i + 2]) * 16777619U;
+            }
+        }
+        shape = (((((px * 16777619U ^ py) * 16777619U ^ pz) * 16777619U ^ nx) * 16777619U ^ ny) * 16777619U) ^ nz;
     }
     for (int j = 0; j < 3; j++) {
         eye[j] = c->x * m[j] + c->y * m[4 + j] + c->z * m[8 + j] + m[12 + j];
