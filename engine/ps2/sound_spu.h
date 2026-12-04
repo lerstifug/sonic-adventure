@@ -329,7 +329,12 @@ void Sound::spu_block(Voice &v, float gain, float pitch, uint32_t frames)
         }
         v.sent_pitch = p;
     }
-    uint64_t moved = static_cast<uint64_t>(static_cast<float>(v.step) * pitch * 65536.0F) * frames + v.part;
+    /* the step's 65536ths by the FPU's own conversion to a word: a float's
+     * to 64 bits is libgcc's, by doubles the EE has no unit for, for each
+     * voice each block. a step past 32768 samples a frame is none a voice
+     * takes */
+    uint32_t step = static_cast<uint32_t>(static_cast<int32_t>(static_cast<float>(v.step) * pitch * 65536.0F));
+    uint64_t moved = static_cast<uint64_t>(step) * frames + v.part;
 
     v.at += static_cast<uint32_t>(moved >> 16);
     v.part = static_cast<uint32_t>(moved & 0xffff);
