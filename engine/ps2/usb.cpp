@@ -1,16 +1,28 @@
-/* the PS2's files on a USB drive: a program a launcher starts from mass:
- * (wLaunchELF, from a FAT32 or exFAT drive) finds its folder there, as
- * PCSX2's host: gives it the folder of SONICADV.ELF, its settings, its disc
- * and its textures and sounds beside it. the launcher resets the IOP as it
- * starts the program, which drops its own USB drivers, so the program loads
- * ps2sdk's, as its own bytes (engine/mk/ps2.mk): iomanX, through which the
- * EE's file calls reach the drivers' devices, the USB driver, the block
- * devices' manager, the FAT and exFAT file system, and USB mass storage.
- * the drive takes a moment to mount after they load: the program waits for
- * its own file there, up to five seconds. a program started from anywhere
- * else loads none of them */
+/* the PS2's files on a drive a launcher starts the program from, as PCSX2's
+ * host: gives it the folder of SONICADV.ELF, its settings, its disc and its
+ * textures and sounds beside it. the launcher resets the IOP as it starts the
+ * program, which drops its own drivers, so the program loads ps2sdk's, as its
+ * own bytes (engine/mk/ps2.mk), by the device its path names:
+ *
+ *   massN:   a USB drive, or an SD card on the memory card port's MX4SIO
+ *            (SD4SIO) adapter, FAT32 or exFAT: iomanX, through which the EE's
+ *            file calls reach the drivers' devices, the block devices'
+ *            manager, the FAT and exFAT file system, and USB mass storage.
+ *            where the program isn't there within two seconds, the MX4SIO's
+ *            driver too, which takes the serial ports' manager before it.
+ *            the block devices number their drives as they come, so the
+ *            program looks for its own path on each massN: and goes to the
+ *            folder where it lies
+ *   mmceN:   a memory card emulator's SD card (SD2PSX, MemCard PRO 2), slot
+ *            N + 1: iomanX, the serial ports' manager and MMCE's
+ *
+ * the serial ports' manager is ps2sdk's, not the BIOS's: the pads' then go
+ * on it (ps2_sio2_open, window.cpp). a drive takes a moment to mount after
+ * its driver loads: the program waits for its own file there, up to five
+ * seconds. a program started from anywhere else loads none of them */
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 extern "C" {
 #include <delaythread.h>
@@ -19,14 +31,28 @@ extern "C" {
 #include <sbv_patches.h>
 #include <sifrpc.h>
 
-extern unsigned char iomanX_irx[], usbd_irx[], bdm_irx[], bdmfs_fatfs_irx[], usbmass_bd_irx[];
-extern unsigned int size_iomanX_irx, size_usbd_irx, size_bdm_irx, size_bdmfs_fatfs_irx, size_usbmass_bd_irx;
+extern unsigned char iomanX_irx[], usbd_irx[], bdm_irx[], bdmfs_fatfs_irx[], usbmass_bd_irx[], sio2man_irx[],
+    mx4sio_bd_irx[], mmceman_irx[], padman_irx[];
+extern unsigned int size_iomanX_irx, size_usbd_irx, size_bdm_irx, size_bdmfs_fatfs_irx, size_usbmass_bd_irx,
+    size_sio2man_irx, size_mx4sio_bd_irx, size_mmceman_irx, size_padman_irx;
 }
 
-/* the modules, in the order each needs the one before */
-static int load(const char *name, unsigned char *irx, unsigned int size)
+namespace {
+
+bool rpc_open;
+bool sio2_loaded;
+
+/* a module from the program's bytes. the IOP's loader takes them once
+ * sbv's patch lets it */
+int load(const char *name, unsigned char *irx, unsigned int size)
 {
     int ret = 0;
+
+    if (!rpc_open) {
+        SifInitRpc(0);
+        sbv_patch_enable_lmb();
+        rpc_open = true;
+    }
     int id = SifExecModuleBuffer(irx, size, 0, nullptr, &ret);
 
     if (id < 0 || ret == 1) {
@@ -36,30 +62,109 @@ static int load(const char *name, unsigned char *irx, unsigned int size)
     return 1;
 }
 
-/* where program, the path the launcher gave it, lies on a USB drive, the
- * drivers that reach it. it returns 0 where the drive didn't mount */
+/* whether path's file opens, waiting up to tenths tenths of a second */
+bool there(const char *path, int tenths)
+{
+    for (int tries = 0; tries < tenths; tries++) {
+        FILE *self = fopen(path, "rb");
+
+        if (self != nullptr) {
+            fclose(self);
+            return true;
+        }
+        DelayThread(100000);
+    }
+    return false;
+}
+
+/* program's path on each massN:, N 0 to 9: its folder becomes the one
+ * relative paths read where the file lies there */
+bool find_mass(const char *program, int tenths)
+{
+    const char *rest = strchr(program, ':');
+    char path[256];
+
+    if (rest == nullptr || strlen(rest) + 8 > sizeof path) {
+        return false;
+    }
+    for (int tries = 0; tries < tenths; tries++) {
+        for (int n = 0; n < 10; n++) {
+            snprintf(path, sizeof path, "mass%d%s", n, rest);
+            FILE *self = fopen(path, "rb");
+
+            if (self == nullptr) {
+                continue;
+            }
+            fclose(self);
+            if (strncmp(path, program, rest - program) != 0 || strlen(program) != strlen(path)) {
+                char *slash = strrchr(path, '/');
+
+                if (slash != nullptr) {
+                    slash[1] = '\0';
+                    chdir(path);
+                }
+                printf("sa1: the program lies at mass%d:, not %.*s\n", n, static_cast<int>(rest - program), program);
+            }
+            return true;
+        }
+        DelayThread(100000);
+    }
+    return false;
+}
+
+} // namespace
+
+/* ps2sdk's serial ports' manager, once: the pads' driver and the memory card
+ * port's drives go on it. 0 where it didn't load */
+extern "C" int ps2_sio2_open(void)
+{
+    if (!sio2_loaded) {
+        sio2_loaded = load("sio2man", sio2man_irx, size_sio2man_irx) != 0;
+    }
+    return sio2_loaded;
+}
+
+/* the pads' driver, ps2sdk's on its serial ports' manager, which libpadx
+ * speaks to (window.cpp). 0 where either didn't load */
+extern "C" int ps2_pads_open(void)
+{
+    return ps2_sio2_open() && load("padman", padman_irx, size_padman_irx);
+}
+
+/* the drivers that reach program, the path the launcher gave it, where it
+ * lies on a drive. it returns 0 where the drive didn't mount */
 extern "C" int ps2_usb_open(const char *program)
 {
-    if (program == nullptr || strncmp(program, "mass", 4) != 0) {
+    if (program == nullptr) {
         return 1;
     }
-    SifInitRpc(0);
-    sbv_patch_enable_lmb();
+    if (strncmp(program, "mmce", 4) == 0) {
+        if (!load("iomanX", iomanX_irx, size_iomanX_irx) || !ps2_sio2_open() ||
+            !load("mmceman", mmceman_irx, size_mmceman_irx)) {
+            return 0;
+        }
+        if (there(program, 50)) {
+            return 1;
+        }
+        printf("sa1: the memory card emulator holding %s didn't mount\n", program);
+        return 0;
+    }
+    if (strncmp(program, "mass", 4) != 0) {
+        return 1;
+    }
     if (!load("iomanX", iomanX_irx, size_iomanX_irx) || !load("usbd", usbd_irx, size_usbd_irx) ||
         !load("bdm", bdm_irx, size_bdm_irx) || !load("bdmfs_fatfs", bdmfs_fatfs_irx, size_bdmfs_fatfs_irx) ||
         !load("usbmass_bd", usbmass_bd_irx, size_usbmass_bd_irx)) {
         return 0;
     }
-    /* the drive mounts a moment after its driver loads */
-    for (int tries = 0; tries < 50; tries++) {
-        FILE *self = fopen(program, "rb");
-
-        if (self != nullptr) {
-            fclose(self);
-            return 1;
-        }
-        DelayThread(100000);
+    /* a USB drive first; the MX4SIO only where none holds the program, so
+     * a memory card in slot 2 goes untouched otherwise */
+    if (find_mass(program, 20)) {
+        return 1;
     }
-    printf("sa1: the USB drive holding %s didn't mount\n", program);
+    if (ps2_sio2_open() && load("mx4sio_bd", mx4sio_bd_irx, size_mx4sio_bd_irx) && find_mass(program, 30)) {
+        return 1;
+    }
+    printf("sa1: the drive holding %s didn't mount\n", program);
     return 0;
 }

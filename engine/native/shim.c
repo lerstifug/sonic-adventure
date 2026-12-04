@@ -292,7 +292,8 @@ void *kbCfgGetId(void)
     return console_record;
 }
 
-/* the pads: a controller in port A, whose record pads.c fills, and nothing
+/* the pads: a controller in port A, and port B's, whose records pads.c fills,
+ * each marked a controller while a live pad is there, and nothing
  * in the other ports. Shinobi numbers six sockets to a port, so PDD_PORT_A0
  * is 0 and PDD_PORT_B0 6. each socket answers its port's record, and a
  * number past the last port's answers the last's. a record lays out as
@@ -314,7 +315,7 @@ static struct peripheral pads[PORTS] = {{.support = PDD_DEV_CONTROLLER}};
 
 const struct peripheral *njGetPeripheral(uint32_t port)
 {
-    native_pad_record(&pads[0]);
+    native_pad_records(&pads[0], &pads[1]);
     return &pads[port / PORT_NUMBERS < PORTS ? port / PORT_NUMBERS : PORTS - 1];
 }
 

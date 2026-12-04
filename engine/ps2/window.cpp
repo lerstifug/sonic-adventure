@@ -1,6 +1,6 @@
 /* the PS2 in place of the SDL3 window (engine/pc/window.h): its screen is
- * the GS's, which gs.cpp opens with the raster, and its pads the game's, by
- * the BIOS's pad driver through libpad. a script of keys, where the settings
+ * the GS's, which gs.cpp opens with the raster, and its two pads the game's, by
+ * ps2sdk's pad driver through libpadx. a script of keys, where the settings
  * give one (engine/native/pads.c), plays over the first. SPU2 will take the
  * sound's place here */
 #include <stdio.h>
@@ -27,6 +27,10 @@ extern "C" unsigned long native_vsyncs;
 extern "C" unsigned char audsrv_irx[];
 extern "C" unsigned int size_audsrv_irx;
 extern "C" void *_gp;
+/* ps2sdk's sio2man and padman (usb.cpp) */
+extern "C" int ps2_pads_open(void);
+/* the run's end, and the browser after it, at OPL's in-game reset (main.c) */
+extern "C" void ps2_leave(void) __attribute__((noreturn));
 /* the lock ps2sdk's file calls take (its fio), which the sound's calls to
  * the IOP take too */
 extern "C" int _fio_io_sema;
@@ -70,6 +74,12 @@ const struct {
 /* a stick this near its middle rests: a worn one comes back near it, not
  * to it */
 constexpr int DEAD = 24;
+/* a trigger's read past which the game's bit for it is held, as the
+ * desktop's input has it (engine/pc/input.cpp) */
+constexpr uint32_t TRIGGER_PRESSED = 128;
+/* OPL's in-game reset: L1, L2, R1, R2, select and start held together leave
+ * for the console's browser */
+constexpr uint16_t LEAVE = PAD_L1 | PAD_L2 | PAD_R1 | PAD_R2 | PAD_SELECT | PAD_START;
 /* the analog pads' kinds, by the high nibble of a read's mode */
 constexpr int KIND_ANALOG = 5, KIND_DUALSHOCK = 7;
 
@@ -85,6 +95,8 @@ struct Window {
     bool opened[PORTS] = {};
     bool asked[PORTS] = {};
     uint32_t held[PORTS] = {};
+    /* each port's last read, which a busy pad holds */
+    sa_pad last[PORTS] = {};
     /* the sound: the engine's render, its thread, and what it took */
     volatile bool playing = false;
     SoundRender render = nullptr;
@@ -94,18 +106,21 @@ struct Window {
     uint32_t pieces = 0;
 };
 
-/* the pad driver, from the BIOS's own: the serial ports' manager, then the
- * pads' */
+/* the window whose pads the program lets go as it leaves */
+Window *pads_window = nullptr;
+
+/* the pad driver, ps2sdk's, not the BIOS's: the serial ports' manager the
+ * memory card port's drives take (usb.cpp), then the pads' */
 Window *window_open(const char *, uint32_t, uint32_t, uint32_t, const char *,
                     const Image *, std::string &)
 {
     Window *window = new Window;
-    int sio = 0, pad = 0;
+
+    pads_window = window;
 
     SifInitRpc(0);
-    if ((sio = SifLoadModule("rom0:SIO2MAN", 0, nullptr)) < 0 || (pad = SifLoadModule("rom0:PADMAN", 0, nullptr)) < 0 ||
-        padInit(0) != 1) {
-        fprintf(stderr, "sa1: the pads' driver didn't load: SIO2MAN %d, PADMAN %d\n", sio, pad);
+    if (!ps2_pads_open() || padInit(0) != 1) {
+        fprintf(stderr, "sa1: the pads' driver didn't load\n");
         return window;
     }
     window->pads = true;
@@ -149,6 +164,8 @@ bool window_pump(Window *)
     return true;
 }
 
+namespace {
+
 /* a stick's axis from the pad's 0 to 255, its middle 128, as the game's
  * -128 to 127, 0 within the dead zone */
 int16_t axis(unsigned char at)
@@ -158,12 +175,29 @@ int16_t axis(unsigned char at)
     return static_cast<int16_t>(v > -DEAD && v < DEAD ? 0 : v);
 }
 
-sa_result window_pad(Window *window, uint32_t port, sa_pad &pad)
+/* a stick's push one way as a trigger's 0 to 255, from the dead zone's edge */
+uint32_t pushed(int16_t v)
+{
+    uint32_t t = v < DEAD ? 0U : static_cast<uint32_t>((v - DEAD) * 255 / (127 - DEAD));
+
+    return t > 255U ? 255U : t;
+}
+
+
+/* a port's read: no pad there, a pad that didn't answer this time, or a
+ * pad's read */
+enum Port { GONE, BUSY, READ };
+/* one port's pad as the game's: its buttons by BUTTONS, its sticks, and its
+ * triggers 255 where a shoulder is held. a DualShock 2's buttons are read as
+ * the first DualShock's, held or not, and never by their pressure. GONE
+ * where the port holds no pad, BUSY where the pad's read failed, as one
+ * busy with a command fails, and READ where pad holds its read */
+Port read_port(Window *window, int port, sa_pad &pad, uint16_t &buttons)
 {
     struct padButtonStatus now;
 
-    if (window == nullptr || !window->pads || port >= PORTS || !window->opened[port]) {
-        return SA_EMPTY;
+    if (!window->opened[port]) {
+        return GONE;
     }
     int state = padGetState(static_cast<int>(port), 0);
 
@@ -185,35 +219,29 @@ sa_result window_pad(Window *window, uint32_t port, sa_pad &pad)
      * press counted twice */
     if (state == PAD_STATE_DISCONN) {
         window->asked[port] = false;
-        window->held[port] = 0;
-        return SA_EMPTY;
+        return GONE;
     }
     /* a DualShock starts with its sticks off: they're turned on once, and
-     * kept on against its analog button */
+     * kept on against its analog button. a digital pad, or the first
+     * DualShock with no modes to ask, reads as it is */
     if (!window->asked[port] && state == PAD_STATE_STABLE) {
         window->asked[port] = true;
-        if (padInfoMode(static_cast<int>(port), 0, PAD_MODETABLE, -1) > 0) {
-            padSetMainMode(static_cast<int>(port), 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
+        if (padInfoMode(port, 0, PAD_MODETABLE, -1) > 0) {
+            padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
         }
     }
-    if (padRead(static_cast<int>(port), 0, &now) == 0) {
-        return SA_EMPTY;
+    if (padRead(port, 0, &now) == 0) {
+        return BUSY;
     }
     /* the pad's buttons read 0 where held */
-    uint16_t buttons = static_cast<uint16_t>(0xffff ^ now.btns);
+    buttons = static_cast<uint16_t>(0xffff ^ now.btns);
     uint32_t held = 0;
 
     for (const auto &b : BUTTONS) {
         held |= (buttons & b.button) != 0 ? b.bit : 0;
     }
     pad = sa_pad{};
-    pad.head.kind = SA_REC_PAD;
-    pad.head.size = sizeof pad;
-    pad.present = 1;
     pad.on = held;
-    pad.press = held & ~window->held[port];
-    pad.release = window->held[port] & ~held;
-    window->held[port] = held;
     int kind = now.mode >> 4;
 
     if (kind == KIND_ANALOG || kind == KIND_DUALSHOCK) {
@@ -229,10 +257,77 @@ sa_result window_pad(Window *window, uint32_t port, sa_pad &pad)
     if (pad.y1 == 0 && (held & (DC_UP | DC_DOWN)) != 0) {
         pad.y1 = (held & DC_UP) != 0 ? -128 : 127;
     }
-    pad.l = (held & DC_TL) != 0 ? 255 : 0;
-    pad.r = (held & DC_TR) != 0 ? 255 : 0;
+    /* the shoulders hold a trigger whole, and the right stick's left and
+     * right push the left and right triggers as far as it goes: the
+     * Dreamcast's triggers turn the camera, by how far they're held */
+    uint32_t l = (held & DC_TL) != 0 ? 255U : pushed(static_cast<int16_t>(-pad.x2));
+    uint32_t r = (held & DC_TR) != 0 ? 255U : pushed(pad.x2);
+
+    pad.l = static_cast<uint16_t>(l);
+    pad.r = static_cast<uint16_t>(r);
+    pad.on |= (l >= TRIGGER_PRESSED ? DC_TL : 0) | (r >= TRIGGER_PRESSED ? DC_TR : 0);
+    return READ;
+}
+
+
+} // namespace
+
+/* port's pad, 0 or 1, the game's port A or B: the port holding it is the
+ * same, and the game's scan makes the first port holding one player 1, so a
+ * pad in the second alone is player 1 until one comes in the first, and
+ * player 2 beside it (engine/native/pads.c). a pad that didn't answer this
+ * time holds its last read. OPL's in-game reset held on either leaves for
+ * the browser (engine/ps2/main.c) */
+sa_result window_pad(Window *window, uint32_t port, sa_pad &pad)
+{
+    if (window == nullptr || !window->pads || port >= PORTS) {
+        return SA_EMPTY;
+    }
+    sa_pad now;
+    uint16_t buttons = 0;
+
+    switch (read_port(window, static_cast<int>(port), now, buttons)) {
+    case GONE:
+        window->held[port] = 0;
+        window->last[port] = sa_pad{};
+        return SA_EMPTY;
+    case BUSY:
+        now = window->last[port];
+        break;
+    case READ:
+        if ((buttons & LEAVE) == LEAVE) {
+            fprintf(stderr, "sa1: pad %u holds L1, L2, R1, R2, select and start: the program leaves\n",
+                    static_cast<unsigned>(port + 1));
+            ps2_leave();
+        }
+        window->last[port] = now;
+        break;
+    }
+    pad = now;
+    pad.head.kind = SA_REC_PAD;
+    pad.head.size = sizeof pad;
+    pad.present = 1;
+    pad.press = pad.on & ~window->held[port];
+    pad.release = window->held[port] & ~pad.on;
+    window->held[port] = pad.on;
     return SA_OK;
 }
+
+/* the pads' driver let go, before the program leaves (engine/ps2/main.c) */
+void window_pads_close(Window *window)
+{
+    if (window == nullptr || !window->pads) {
+        return;
+    }
+    for (int p = 0; p < PORTS; p++) {
+        if (window->opened[p]) {
+            padPortClose(p, 0);
+        }
+    }
+    padEnd();
+    window->pads = false;
+}
+
 
 sa_result window_rumble(Window *, uint32_t, uint16_t, uint16_t, uint32_t,
                         uint32_t)
@@ -390,6 +485,26 @@ void window_sound_close(Window *window)
 }
 
 } // namespace pc
+
+/* what plays stops as the program leaves (engine/ps2/main.c): audsrv's
+ * stream, the SPU2's voices, all keyed off, and their reverb, and the pads'
+ * driver */
+extern "C" void ps2_play_stop(void)
+{
+    if (pc::sounding != nullptr) {
+        pc::window_sound_close(pc::sounding);
+    }
+    if (ps2::spu_ready()) {
+        static struct sa1snd_frame off;
+        struct sa1snd_effect none {};
+
+        off = sa1snd_frame{};
+        off.off[0] = off.off[1] = 0xffffffU;
+        ps2::spu_frame(off);
+        ps2::spu_effect(none);
+    }
+    pc::window_pads_close(pc::pads_window);
+}
 
 extern "C" void psp_sound_report(void)
 {

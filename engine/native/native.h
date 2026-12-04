@@ -98,7 +98,8 @@ void native_settings_take(char *text, const char *path,
  * without recorded pads. each is null until set */
 extern void (*native_picture_sink)(const uint8_t *records, size_t bytes);
 extern void (*native_pace)(void);
-extern void (*native_pad_read)(void *pad);
+/* reads port's live pad, 0 or 1, into pad: 1 where a pad is there */
+extern int (*native_pad_read)(void *pad, uint32_t port);
 /* shake the live pad at strength, from 0 to 65535, for ms. the shaking falls
  * to none over the last fade_ms. it returns nonzero where the pad shakes. a
  * call of 0 ms only answers. native_play_open sets it beside
@@ -259,9 +260,11 @@ struct native_pad {
     uint16_t r, l;
     int16_t x1, y1, x2, y2;
 };
-/* the shim gives pads.c the first pad's record. native_keys_open opens a
+/* the shim gives pads.c the first two pads' records, ports A and B. a live
+ * read marks each a controller only while its pad is there, and the game's
+ * scan makes the first marked player 1. native_keys_open opens a
  * script of keys to play, and sets native_scripted */
-void native_pad_record(void *pad);
+void native_pad_records(void *a, void *b);
 /* read the live pad into the record, once for each vsync */
 void native_pads_vsync(void);
 void native_keys_open(const char *path);

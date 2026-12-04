@@ -637,14 +637,16 @@ static void wait_vsync(void)
     sa1_figures.waited_ns += now_ns() - now;
 }
 
-/* one sample of the pad, as the game's own read begins */
-static void read_pad(void *record)
+/* one sample of port's pad, as the game's own read begins: 0 where no pad
+ * is there */
+static int read_pad(void *record, uint32_t port)
 {
     struct peripheral *pad = record;
     uint32_t game = native_fpu_host();
     sa_pad sample;
+    sa_result result = sa_input_sample(engine, port, &sample);
 
-    if (sa_input_sample(engine, 0, &sample) == SA_OK) {
+    if (result == SA_OK) {
         pad->press = sample.on & ~pad->on;
         pad->release = pad->on & ~sample.on;
         pad->on = sample.on;
@@ -662,6 +664,7 @@ static void read_pad(void *record)
         pad->release = 0;
     }
     native_fpu_game(game);
+    return result == SA_OK;
 }
 
 /* the live pad's shaking, as the slice's vibration calls give it */

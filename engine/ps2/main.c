@@ -137,8 +137,46 @@ void native_report(const char *why)
 /* the run's end: it reports where play got to, the hooks hear of the end,
  * and the program sleeps, as a PS2 program with no menu to go back to does */
 static void end_run(const char *why) __attribute__((noreturn));
+static void report_end(const char *why);
 
 static void end_run(const char *why)
+{
+    report_end(why);
+    for (;;) {
+        SleepThread();
+    }
+}
+
+/* what plays, stopped (window.cpp) */
+void ps2_play_stop(void);
+
+/* OPL's in-game reset held (window.cpp): the run ends as at its last vsync,
+ * what plays stops, the log is closed, as a PS2 program's file is written
+ * whole only at its close, and the console's browser starts in the
+ * program's place. the DMA to the GS ends first, so the browser's start
+ * finds no transfer under way */
+void ps2_leave(void) __attribute__((noreturn));
+
+void ps2_leave(void)
+{
+    static char *browser[] = {"BootBrowser"};
+    volatile uint32_t *vif1 = (volatile uint32_t *)0x10009000, *gif = (volatile uint32_t *)0x1000a000;
+    long i;
+
+    report_end("the pad's reset");
+    ps2_play_stop();
+    fprintf(stderr, "sa1: the program leaves for the browser\n");
+    fflush(stderr);
+    fclose(stderr);
+    for (i = 0; i < 1000000 && ((*vif1 | *gif) & 0x100) != 0; i++) {
+    }
+    LoadExecPS2("rom0:OSDSYS", 1, browser);
+    for (;;) {
+        SleepThread();
+    }
+}
+
+static void report_end(const char *why)
 {
     native_fpu_host();
     if (sampling) {
@@ -156,9 +194,6 @@ static void end_run(const char *why)
     psp_sound_report();
     fprintf(stderr, "sa1: the run ends\n");
     fflush(stderr);
-    for (;;) {
-        SleepThread();
-    }
 }
 
 void syBtExit(void)

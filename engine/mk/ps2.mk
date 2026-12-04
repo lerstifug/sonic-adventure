@@ -254,9 +254,9 @@ PS2_LIBRARIES := $(addprefix $(PS2_LIBC)/,libc.a libm.a libcglue.a libkernel.a l
 # effects' voices' own (engine/ps2/iop/sa1snd.c), built as ps2sdk's
 # samples/Makefile.iopglobal builds a module
 PS2_IRX_OBJ := $(PS2)/obj/irx/audsrv_irx.o $(PS2)/obj/irx/sa1snd_irx.o
-# and the USB drive's, which a program started from one loads to reach its
-# folder there (engine/ps2/usb.c)
-PS2_USB_IRX := iomanX usbd bdm bdmfs_fatfs usbmass_bd
+# and the drives' modules a program started from one loads to reach its folder there:
+# USB, MX4SIO (SD4SIO) and MMCE, and the pads' (engine/ps2/usb.cpp)
+PS2_USB_IRX := iomanX usbd bdm bdmfs_fatfs usbmass_bd sio2man mx4sio_bd mmceman padman
 PS2_IRX_OBJ += $(PS2_USB_IRX:%=$(PS2)/obj/irx/%_irx.o)
 $(PS2_USB_IRX:%=$(PS2)/obj/irx/%_irx.c): $(PS2)/obj/irx/%_irx.c: $(PS2_SDK)/iop/irx/%.irx
 	@$(call status,irx,$<)
@@ -308,7 +308,7 @@ $(PS2)/stubs.o: $(PS2)/stubs.c $(PS2_NEEDS)
 # The program: an ELF at ps2sdk's linkfile's addresses, and beside it what
 # a run reads. A second name of 1ST_READ.BIN's is its symbol's by the link's
 # word. The adapter hangs on the calls psp.mk's PSP_WRAPS names, as on the
-# PSP, the sound's atomics are libatomic's, and the pads are libpad's
+# PSP, the sound's atomics are libatomic's, and the pads are libpadx's
 # (engine/ps2/window.cpp)
 PS2_WRAPS := malloc calloc realloc memalign pad_scan frame_wait njDrawTriangle3D njDrawPolygon2D njDrawLine3D njDrawTexture njDrawPolygon kmRender
 # ps2sdk's linkfile calls the code's start _ftext, which gdfs.c's test of a
@@ -316,7 +316,7 @@ PS2_WRAPS := malloc calloc realloc memalign pad_scan frame_wait njDrawTriangle3D
 PS2_LINK = $(PS2_CXX) -T$(PS2_SDK)/ee/startup/linkfile -L$(PS2_SDK)/ee/lib -Wl,-zmax-page-size=128 \
 	-Wl,--defsym,__executable_start=_ftext \
 	$(PS2_WRAPS:%=-Wl$(comma)--wrap=%) $$(awk '{ printf " -Wl,--defsym,%s=%s", $$1, $$2 }' $(PS2)/aliases.txt) \
-	$(PS2_MAIN_OBJ) $(PS2)/stubs.o -L$(GSKIT)/lib -lgskit -ldmakit -lpad -laudsrv -lpatches -lstdc++ -latomic -lm
+	$(PS2_MAIN_OBJ) $(PS2)/stubs.o -L$(GSKIT)/lib -lgskit -ldmakit -lpadx -laudsrv -lpatches -lstdc++ -latomic -lm
 $(PS2)/main.elf: $(PS2_MAIN_OBJ) $(PS2)/stubs.o $(NATIVE_PROGRAMS:%=$(PS2)/program-%.o) $(PS2_LINK_TOOLS) \
 		$(PS2_MEMORY) $(PS2_NEEDS) $(PS2)/link.txt
 	@$(call status,link,$@)
