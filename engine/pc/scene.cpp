@@ -59,11 +59,11 @@ void add(std::vector<Vertex> &list, std::vector<Batch> &batches,
 }
 
 /* a 3 by 4 matrix by rows times one of floats, rounded to floats */
-void carry_matrix(const double *c, const float *m, float *out)
+void carry_matrix(const Carry *c, const float *m, float *out)
 {
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 4; j++) {
-            double sum = j == 3 ? c[(i * 4) + 3] : 0.0;
+            Carry sum = j == 3 ? c[(i * 4) + 3] : 0;
 
             for (int k = 0; k < 3; k++) {
                 sum += c[(i * 4) + k] * m[(k * 4) + j];
@@ -74,7 +74,7 @@ void carry_matrix(const double *c, const float *m, float *out)
 }
 
 /* a 3 by 3 matrix by rows times a vector of floats */
-void turn_vector(const double *t, const float *v, float *out)
+void turn_vector(const Carry *t, const float *v, float *out)
 {
     float in[3] = {v[0], v[1], v[2]};
 
@@ -338,6 +338,7 @@ const Scene::Lens *Scene::carried(uint32_t index)
         double inverse[12];
         double own[12];
         double back[12] = {};
+        double carry[12];
 
         lens.home = home_;
         lens.same = memcmp(from, to, sizeof lens.view.world_to_view) == 0 ||
@@ -346,7 +347,10 @@ const Scene::Lens *Scene::carried(uint32_t index)
             for (int i = 0; i < 12; i++) {
                 own[i] = to[i];
             }
-            affine_product(inverse, own, lens.carry);
+            affine_product(inverse, own, carry);
+            for (int i = 0; i < 12; i++) {
+                lens.carry[i] = static_cast<Carry>(carry[i]);
+            }
             /* a light turns as a normal does, by the transpose of the
              * carry's inverse. where the lens's view has no inverse, the light
              * takes the carry's own 3 by 3. that is the same turn for rigid
@@ -362,7 +366,7 @@ const Scene::Lens *Scene::carried(uint32_t index)
             for (int i = 0; i < 3; i++) {
                 for (int j = 0; j < 3; j++) {
                     lens.turn[(i * 3) + j] =
-                        turns ? back[(j * 4) + i] : lens.carry[(i * 4) + j];
+                        static_cast<Carry>(turns ? back[(j * 4) + i] : carry[(i * 4) + j]);
                 }
             }
         }
@@ -401,7 +405,7 @@ void Scene::draw(const sa_draw &d, const MeshView &mesh,
             float at[3] = {l.point[0], l.point[1], l.point[2]};
 
             for (int j = 0; j < 3; j++) {
-                const double *row = &lens->carry[j * 4];
+                const Carry *row = &lens->carry[j * 4];
 
                 l.point[j] =
                     static_cast<float>((row[0] * at[0]) + (row[1] * at[1]) +
