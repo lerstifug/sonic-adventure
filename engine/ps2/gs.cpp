@@ -1035,10 +1035,17 @@ void size_texture(Texture *t)
                 (t->clut_colors == 0 ? 0 : t->clut_colors == 16 ? blocks_of(8, 2, GS_PSM_CT32) : blocks_of(16, 16, GS_PSM_CT32));
 }
 
+/* t out of the GS's memory: the room it took serves another. a fixed
+ * texture lies in no list, and erasing the end, where t isn't there, was
+ * undefined */
 void unplace(Held &r, Texture *t)
 {
     if (t->block >= 0) {
-        r.resident.erase(std::find(r.resident.begin(), r.resident.end(), t));
+        auto it = std::find(r.resident.begin(), r.resident.end(), t);
+
+        if (it != r.resident.end()) {
+            r.resident.erase(it);
+        }
         t->block = -1;
     }
 }
@@ -1321,6 +1328,15 @@ void apply(Held &r, const Draw &d)
  * after them. blends, and the screen's own pixels after them, draw at
  * once, as before */
 void drop_now(Held &r, Texture *t);
+
+/* the textures dropped while a draw held them, now none does */
+void drop_doomed(Held &r)
+{
+    for (Texture *t : r.doomed) {
+        drop_now(r, t);
+    }
+    r.doomed.clear();
+}
 void send_palette(Held &r, uint32_t index);
 void flush_deferred(Held &r);
 
@@ -1489,10 +1505,11 @@ void flush_deferred(Held &r)
     }
     list.clear();
     r.exts.clear();
-    for (Texture *t : r.doomed) {
-        drop_now(r, t);
+    /* the picture's blends, drawn after these, may hold a doomed texture
+     * yet: draw_blends drops them once it has drawn */
+    if (r.blends.empty()) {
+        drop_doomed(r);
     }
-    r.doomed.clear();
 }
 
 /* the picture's palette of index to VU1's memory, once VU1's batches before
@@ -2038,6 +2055,7 @@ void draw_blends(Held &r)
     }
     b.clear();
     r.blend_corners.clear();
+    drop_doomed(r);
 }
 
 /* a full-screen rectangle of color at depth z, under a depth test */
@@ -2304,10 +2322,10 @@ void take_back(Held &r)
     r.deferred.clear();
     r.exts.clear();
     r.defer = false;
-    for (Texture *t : r.doomed) {
-        drop_now(r, t);
-    }
-    r.doomed.clear();
+    /* its blends go unsent too */
+    r.blends.clear();
+    r.blend_corners.clear();
+    drop_doomed(r);
     r.at = 0;
     r.tag = -1;
     r.direct = -1;
@@ -3067,8 +3085,12 @@ void drop_now(Held &r, Texture *t)
     bool sending = unsent != r.uploads.end() || (*D1_CHCR & CHCR_STR) != 0;
 
     unplace(r, t);
-    if (unsent != r.uploads.end()) {
-        r.uploads.erase(unsent);
+    /* a texture put out and sent again in one stream lies in it twice */
+    r.uploads.erase(std::remove(r.uploads.begin(), r.uploads.end(), t), r.uploads.end());
+    /* a texture made after may take its address: the bound one would be
+     * taken for it, and not placed */
+    if (r.bound == t) {
+        r.bound = nullptr;
     }
     r.texture_bytes -= t->gs.Width * t->gs.Height * texel_bits(t->gs.PSM) / 8;
     if (t->lender != nullptr) {
@@ -3086,10 +3108,15 @@ void drop_now(Held &r, Texture *t)
 }
 
 /* a texture the game dropped goes now, or, while the picture's deferred
- * draws may hold it, once they're sent (flush_deferred) */
+ * draws or its blends may hold it, once they're sent (flush_deferred,
+ * draw_blends). a blend's draw holds its texture till the picture's end:
+ * dropped at once, or at the opaque draws' flush, which comes first, a
+ * blend bound it freed, and placed it among the resident, whose next put
+ * out wrote -1 over what the heap gave its room to: a model batch's VIF
+ * code, where VIF1 stopped, in Sky Deck */
 void drop_texture(Held &r, Texture *t)
 {
-    if (!r.deferred.empty() || r.recording) {
+    if (!r.deferred.empty() || r.recording || !r.blends.empty()) {
         r.doomed.push_back(t);
         return;
     }
