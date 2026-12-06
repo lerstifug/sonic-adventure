@@ -353,7 +353,7 @@ static uint32_t models_kept_bytes;
 
 /* the heap's room the cache leaves the game, and the room under which it
  * goes whole */
-#define MODELS_HEAP_KEEP (512U << 10)
+#define MODELS_HEAP_KEEP (320U << 10)
 #define MODELS_HEAP_SHORT (256U << 10)
 
 /* a meshset's batches go; its slot stays its own where keep says */
