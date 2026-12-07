@@ -815,8 +815,21 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
     uint32_t count_points = (uint32_t)model->nbPoint;
     uint32_t count = materials_named(model);
     float longest = 0.0F, far = 0.0F, radius, eye[3];
-    float across = psp_draw_reach() * 320.0F / sa1_screen.scale_x;
-    float down = psp_draw_reach() * 240.0F / sa1_screen.scale_y;
+    /* the reach's slopes by the screen's scale, and their sides' lengths,
+     * made again only where the scale moved: a divide and a root each a
+     * model, the same for all a picture's */
+    static float made_x, made_y, across, down, across_side, down_side;
+    static int made;
+
+    if (!made || sa1_screen.scale_x != made_x || sa1_screen.scale_y != made_y) {
+        made = 1;
+        made_x = sa1_screen.scale_x;
+        made_y = sa1_screen.scale_y;
+        across = reach * 320.0F / sa1_screen.scale_x;
+        down = reach * 240.0F / sa1_screen.scale_y;
+        across_side = sqrtf(1.0F + across * across);
+        down_side = sqrtf(1.0F + down * down);
+    }
     const NJS_POINT3 *c = &model->center;
     double seen[3] = {sa1_live_light.x, sa1_live_light.y, sa1_live_light.z};
     const uint32_t *colors = NULL, *offsets = NULL;
@@ -895,8 +908,8 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
         eye[j] = c->x * m[j] + c->y * m[4 + j] + c->z * m[8 + j] + m[12 + j];
     }
     radius = sqrtf(far * longest);
-    cutting = !(across * eye[2] - fabsf(eye[0]) >= radius * sqrtf(1.0F + across * across)) ||
-              !(down * eye[2] - fabsf(eye[1]) >= radius * sqrtf(1.0F + down * down));
+    cutting = !(across * eye[2] - fabsf(eye[0]) >= radius * across_side) ||
+              !(down * eye[2] - fabsf(eye[1]) >= radius * down_side);
     /* the picture's palette, and the offsets of the next where the model's
      * first material asks for a highlight, as the walk reads them */
     if (model->normals) {
@@ -953,17 +966,27 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
         int cull = (material->flags & SA_MAT_CULL) != 0;
         int blended = (material->flags & SA_MAT_BLEND) != 0;
         int cut = named < count && cuts[named];
-        struct models_set w = {
-            .model = model,
-            .m = m,
-            .count_points = count_points,
-            .uv = set->vertuv,
-            .env = (material->flags & SA_MAT_ENV) && model->normals,
-            .colors = colors,
-            .offsets = offsets,
-            .unlit_offsets = (material->flags & SA_MAT_UNLIT) && (material->flags & SA_MAT_TEXTURE),
-            .shade = {.light = {light[0], light[1], light[2]}, .scale = {1.0F, 1.0F, 1.0F, 1.0F}},
-        };
+        /* each member set by its own store: an initializer's zeros went by
+         * a call of memset, a meshset at a time */
+        struct models_set w;
+
+        w.model = model;
+        w.m = m;
+        w.count_points = count_points;
+        w.uv = set->vertuv;
+        w.env = (material->flags & SA_MAT_ENV) && model->normals;
+        w.colors = colors;
+        w.offsets = offsets;
+        w.unlit_offsets = (material->flags & SA_MAT_UNLIT) && (material->flags & SA_MAT_TEXTURE);
+        for (int k = 0; k < 3; k++) {
+            w.shade.light[k] = light[k];
+        }
+        for (int k = 0; k < 4; k++) {
+            w.shade.scale[k] = 1.0F;
+            w.shade.add[k] = 0.0F;
+        }
+        w.shade.corner_offsets = 0;
+        w.shade.env = 0;
         struct psp_state drawn = {
             .texture = material->flags & SA_MAT_TEXTURE ? material->texture : 0,
             .decal = (material->flags & SA_MAT_DECAL) != 0,
