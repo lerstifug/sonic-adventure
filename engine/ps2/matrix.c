@@ -20,6 +20,18 @@
 
 float *native_xmtrx(void);
 
+/* XMTRX's place, the translation's static array: asked once, where each
+ * call asked native_xmtrx again */
+static float *xmtrx(void)
+{
+    static float *at;
+
+    if (!at) {
+        at = native_xmtrx();
+    }
+    return at;
+}
+
 /* sdk/ninja/njGlobal.c's */
 extern float *_nj_current_matrix_ptr_;
 extern int32_t _max_stack_size_;
@@ -67,7 +79,7 @@ static const int turn_columns[3][2] = {{4, 8}, {0, 8}, {0, 4}};
 /* a turn about axis by ang: of XMTRX where m is null, else of m */
 static void turn(float *m, enum axis axis, uint32_t ang)
 {
-    float *x = native_xmtrx();
+    float *x = xmtrx();
     float a[4], b[4], ra[4], rb[4];
     int first = turn_columns[axis][0], second = turn_columns[axis][1];
 
@@ -128,7 +140,7 @@ static void translate(float *m, float x, float y, float z)
     float v[4] = {x, y, z, 1.0F};
 
     if (!m) {
-        float *xm = native_xmtrx(), r[4];
+        float *xm = xmtrx(), r[4];
 
         sa_ftrv(xm, v, r);
         memcpy(&xm[12], r, sizeof r);
@@ -159,7 +171,7 @@ void __wrap_njCalcPoint(const float *m, const float *ps, float *pd)
     if (!m) {
         float r[4];
 
-        sa_ftrv(native_xmtrx(), v, r);
+        sa_ftrv(xmtrx(), v, r);
         pd[2] = r[2];
         pd[1] = r[1];
         pd[0] = r[0];
@@ -179,7 +191,7 @@ void __wrap_njCalcVector(const float *m, const float *vs, float *vd)
     float v[4] = {vs[0], vs[1], vs[2], 0.0F}, r[4];
 
     if (!m) {
-        sa_ftrv(native_xmtrx(), v, r);
+        sa_ftrv(xmtrx(), v, r);
     } else {
         for (int i = 0; i < 3; i++) {
             float column[4] = {m[i], m[4 + i], m[8 + i], 0.0F};
@@ -221,14 +233,14 @@ float __wrap_njScalor(const float *v)
 
 void __wrap_njGetMatrix(float *m)
 {
-    memcpy(m, native_xmtrx(), 16 * sizeof(float));
+    memcpy(m, xmtrx(), 16 * sizeof(float));
 }
 
 /* XMTRX into the stack's slot, and the slot moves on: the new one takes
  * XMTRX too where m is null, else XMTRX takes m */
 int32_t __wrap_njPushMatrix(const float *m)
 {
-    float *top = _nj_current_matrix_ptr_, *x = native_xmtrx();
+    float *top = _nj_current_matrix_ptr_, *x = xmtrx();
 
     if (_stack_size_ >= _max_stack_size_) {
         return 0;
@@ -254,6 +266,6 @@ int32_t __wrap_njPopMatrix(uint32_t n)
     }
     _stack_size_ = (int32_t)depth;
     _nj_current_matrix_ptr_ -= 16 * n;
-    memcpy(native_xmtrx(), _nj_current_matrix_ptr_, 16 * sizeof(float));
+    memcpy(xmtrx(), _nj_current_matrix_ptr_, 16 * sizeof(float));
     return 1;
 }

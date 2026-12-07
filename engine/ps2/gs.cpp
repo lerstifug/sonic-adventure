@@ -1495,25 +1495,50 @@ void flush_deferred(Held &r)
     std::vector<uint32_t> &order = r.deferred_order;
 
     r.deferred_most = std::max(r.deferred_most, static_cast<uint32_t>(list.size()));
-    /* the records' indices sorted, not the records, each a draw's state */
+    /* the records' indices sorted, not the records, each a draw's state:
+     * by its palette, its texture, its state's key and its place, which
+     * sorts a draw's offset pass right after its first (order and second
+     * go as the index does). each record's five as one 64-bit key, where
+     * they fit, which the sort compares as one number */
     order.resize(list.size());
-    for (uint32_t i = 0; i < order.size(); i++) {
-        order[i] = i;
-    }
-    std::sort(order.begin(), order.end(), [&list](uint32_t ia, uint32_t ib) {
-        const Held::Deferred &a = list[ia], &b = list[ib];
+    static std::vector<uint64_t> packed;
+    bool fits = list.size() < (1U << 18);
 
-        if (a.palette != b.palette) {
-            return a.palette < b.palette;
+    packed.resize(list.size());
+    for (uint32_t i = 0; fits && i < list.size(); i++) {
+        const Held::Deferred &a = list[i];
+        uint32_t palette = a.palette == NO_PALETTE ? 31U : a.palette;
+        uintptr_t by = reinterpret_cast<uintptr_t>(a.by);
+
+        fits = palette < 31U || a.palette == NO_PALETTE;
+        fits = fits && by < (static_cast<uintptr_t>(1) << 27) && a.key < (1U << 14);
+        packed[i] = static_cast<uint64_t>(palette) << 59 | static_cast<uint64_t>(by) << 32 |
+                    static_cast<uint64_t>(a.key) << 18 | i;
+    }
+    if (fits) {
+        std::sort(packed.begin(), packed.end());
+        for (uint32_t i = 0; i < list.size(); i++) {
+            order[i] = static_cast<uint32_t>(packed[i] & ((1U << 18) - 1));
         }
-        if (a.by != b.by) {
-            return reinterpret_cast<uintptr_t>(a.by) < reinterpret_cast<uintptr_t>(b.by);
+    } else {
+        for (uint32_t i = 0; i < order.size(); i++) {
+            order[i] = i;
         }
-        if (a.key != b.key) {
-            return a.key < b.key;
-        }
-        return a.order != b.order ? a.order < b.order : a.second < b.second;
-    });
+        std::sort(order.begin(), order.end(), [&list](uint32_t ia, uint32_t ib) {
+            const Held::Deferred &a = list[ia], &b = list[ib];
+
+            if (a.palette != b.palette) {
+                return a.palette < b.palette;
+            }
+            if (a.by != b.by) {
+                return reinterpret_cast<uintptr_t>(a.by) < reinterpret_cast<uintptr_t>(b.by);
+            }
+            if (a.key != b.key) {
+                return a.key < b.key;
+            }
+            return a.order != b.order ? a.order < b.order : a.second < b.second;
+        });
+    }
     const uint32_t *staged = r.parked.words;
     uint32_t sent_palette = NO_PALETTE;
 
