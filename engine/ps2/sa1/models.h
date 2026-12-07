@@ -700,6 +700,18 @@ static int models_ball(const float *m, const float *center, float radius, float 
     return across ? 2 : 0;
 }
 
+/* a model's points' farthest square from its center, kept with the shape's
+ * hash it was found for: a draw finds it again only where the shape moved,
+ * where each point's sum took the EE more than the hash */
+struct models_reach {
+    const NJS_MODEL *model;
+    const NJS_POINT3 *points;
+    uint32_t count, shape;
+    float center[3], far;
+};
+#define MODELS_REACHES 1024
+static struct models_reach models_reach_at[MODELS_REACHES];
+
 /* draw model under state, 1, or leave it out, 0 */
 static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_state *state)
 {
@@ -766,24 +778,39 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
         const uint32_t *bits = (const uint32_t *)points;
         const uint32_t *nbits = (const uint32_t *)model->normals;
         uint32_t px = shape, py = shape, pz = shape, nx = shape, ny = shape, nz = shape;
+        struct models_reach *reach_at =
+            &models_reach_at[((uint32_t)(uintptr_t)model >> 2) * 2654435761U >> 22 & (MODELS_REACHES - 1)];
 
-        for (uint32_t i = 0; i < count_points; i++) {
-            float dx = points[i].x - c->x, dy = points[i].y - c->y, dz = points[i].z - c->z;
-            float apart = dx * dx + dy * dy + dz * dz;
-
-            far = apart > far ? apart : far;
-            px = (px ^ bits[3 * i]) * 16777619U;
-            py = (py ^ bits[3 * i + 1]) * 16777619U;
-            pz = (pz ^ bits[3 * i + 2]) * 16777619U;
-        }
         if (nbits) {
             for (uint32_t i = 0; i < count_points; i++) {
+                px = (px ^ bits[3 * i]) * 16777619U;
+                py = (py ^ bits[3 * i + 1]) * 16777619U;
+                pz = (pz ^ bits[3 * i + 2]) * 16777619U;
                 nx = (nx ^ nbits[3 * i]) * 16777619U;
                 ny = (ny ^ nbits[3 * i + 1]) * 16777619U;
                 nz = (nz ^ nbits[3 * i + 2]) * 16777619U;
             }
+        } else {
+            for (uint32_t i = 0; i < count_points; i++) {
+                px = (px ^ bits[3 * i]) * 16777619U;
+                py = (py ^ bits[3 * i + 1]) * 16777619U;
+                pz = (pz ^ bits[3 * i + 2]) * 16777619U;
+            }
         }
         shape = (((((px * 16777619U ^ py) * 16777619U ^ pz) * 16777619U ^ nx) * 16777619U ^ ny) * 16777619U) ^ nz;
+        if (reach_at->model == model && reach_at->points == points && reach_at->count == count_points &&
+            reach_at->shape == shape && reach_at->center[0] == c->x && reach_at->center[1] == c->y &&
+            reach_at->center[2] == c->z) {
+            far = reach_at->far;
+        } else {
+            for (uint32_t i = 0; i < count_points; i++) {
+                float dx = points[i].x - c->x, dy = points[i].y - c->y, dz = points[i].z - c->z;
+                float apart = dx * dx + dy * dy + dz * dz;
+
+                far = apart > far ? apart : far;
+            }
+            *reach_at = (struct models_reach){model, points, count_points, shape, {c->x, c->y, c->z}, far};
+        }
     }
     for (int j = 0; j < 3; j++) {
         eye[j] = c->x * m[j] + c->y * m[4 + j] + c->z * m[8 + j] + m[12 + j];
