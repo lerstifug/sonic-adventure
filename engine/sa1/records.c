@@ -1025,23 +1025,38 @@ static void to_world(float world[12])
     }
 }
 
+/* whether count words at a and b are the same: the game's palettes each
+ * picture and Ninja's view each draw, where the C library's memcmp went a
+ * byte at a time and took the PS2 near a millisecond a picture. the build
+ * reads a type through another (-fno-strict-aliasing) */
+static int same_words(const uint32_t *a, const uint32_t *b, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (a[i] != b[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* the palettes as they stand, for the picture about to open or the draw about
  * to be made. where they changed since the last version given, they get a new
  * version. either way palettes_words then holds the last version given. the
  * adapter keeps only the last, so a value held before gets a new version too */
 static void snap_palettes(void)
 {
-    static uint32_t last[sizeof palettes_words / 4];
-
     _Static_assert(sizeof palettes_words == sizeof sa1_live_colors,
                    "the capture's palettes aren't the layer's");
-    memcpy(palettes_words, sa1_live_colors, sizeof palettes_words);
-    if (palettes_id < 0 || memcmp(last, palettes_words, sizeof last) != 0) {
+    /* palettes_words holds the last version given, which they're tested
+     * by: 24 KB a picture */
+    if (palettes_id < 0 ||
+        !same_words(palettes_words, (const uint32_t *)sa1_live_colors,
+                    sizeof palettes_words / 4)) {
         uint32_t id = (uint32_t)++palettes_id;
         /* sa_cap_palettes' head and id, which its words follow */
         uint8_t record[offsetof(sa_cap_palettes, words)];
 
-        memcpy(last, palettes_words, sizeof last);
+        memcpy(palettes_words, sa1_live_colors, sizeof palettes_words);
         memcpy(record + offsetof(sa_cap_palettes, palettes), &id, sizeof id);
         emit(SA_CAP_PALETTES, record, sizeof record, palettes_words,
              sizeof palettes_words);
@@ -1146,7 +1161,9 @@ static uint8_t view_id(int placed)
     sa_view now = view_now();
     uint32_t id = view_count;
 
-    while (id > 0 && memcmp(&views[id - 1], &now, sizeof now) != 0) {
+    _Static_assert(sizeof now % 4 == 0, "a view is whole words");
+    while (id > 0 && !same_words((const uint32_t *)&views[id - 1],
+                                 (const uint32_t *)&now, sizeof now / 4)) {
         id--;
     }
     if (id == 0) {
