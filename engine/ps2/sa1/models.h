@@ -1023,8 +1023,10 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
                 int any = 0;
                 float scale = sqrtf(longest);
 
+                int crossing = 0;
+                uint32_t meshes = set->nbMesh;
+
                 all = 0;
-                memset(take, 0, set->nbMesh);
                 for (uint32_t b = 0; b < k->count && b < 1024; b++) {
                     side[b] = (int8_t)(cutting ? models_ball(m, k->batches[b].center, k->batches[b].radius * scale,
                                                              reach)
@@ -1034,8 +1036,15 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
                     if (ps2_vuclip && side[b] == 2) {
                         side[b] = 0;
                     }
+                    crossing |= side[b] == 2;
                 }
-                for (int pass = 0; pass < 2; pass++) {
+                /* the strips a batch across a side takes, and its
+                 * neighbours': none where no batch crosses, as under VU1's
+                 * cut, and take stays unread */
+                if (crossing) {
+                    memset(take, 0, meshes);
+                }
+                for (int pass = 0; crossing && pass < 2; pass++) {
                     for (uint32_t i = 0; i < k->count && i < 1024; i++) {
                         uint32_t b = pass == 0 ? i : k->count - 1 - i;
                         const struct models_cached *cb = &k->batches[b];
@@ -1082,6 +1091,12 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
                     drawn.cull = 0;
                     if (!ps2_vu_batch_later(cb->center[0] * m[2] + cb->center[1] * m[6] + cb->center[2] * m[10] + m[14],
                                             &drawn, &w.shade, cb->corners, cb->count, offset_pass)) {
+                        /* the strips' path reads take: clear first, where
+                         * no batch crossed */
+                        if (!crossing) {
+                            memset(take, 0, meshes);
+                            crossing = 1;
+                        }
                         memset(take + cb->first, 1, cb->last - cb->first + 1);
                         any = 1;
                     }
