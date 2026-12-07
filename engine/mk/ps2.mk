@@ -318,8 +318,11 @@ $(PS2)/stubs.o: $(PS2)/stubs.c $(PS2_NEEDS)
 # for the EE (engine/ps2/matrix.c), where the assembly calls its own
 PS2_MATRIX_WRAPS := njRotateX njRotateY njRotateZ njRotateXYZ njTranslate njTranslateV njCalcPoint njCalcVector njInvertMatrix \
 	njUnitVector njScalor njGetMatrix njPushMatrix njPopMatrix
+# The link wraps those, and the runtime's asinf and acosf, which the game's C
+# and the assembly ask of the same words picture after picture: each answer
+# kept by its word (engine/ps2/matrix.c)
 PS2_WRAPS := malloc calloc realloc memalign pad_scan frame_wait njDrawTriangle3D njDrawPolygon2D njDrawLine3D njDrawTexture njDrawPolygon kmRender \
-	$(PS2_MATRIX_WRAPS)
+	$(PS2_MATRIX_WRAPS) asinf acosf
 # ps2sdk's linkfile calls the code's start _ftext, which gdfs.c's test of a
 # read into code knows by the GNU name
 PS2_LINK = $(PS2_CXX) -T$(PS2_SDK)/ee/startup/linkfile -L$(PS2_SDK)/ee/lib -Wl,-zmax-page-size=128 \

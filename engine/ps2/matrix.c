@@ -357,3 +357,57 @@ uintptr_t __wrap_njInvertMatrix(uintptr_t m)
     inverses[hash].current = current;
     return result;
 }
+
+/* the runtime's asinf and acosf, each answer kept in a slot by its word's
+ * hash, which only the same word reads: the game asks them of the same
+ * words picture after picture, and the runtime's asinf takes a software
+ * square root. the slot's word is the argument's bits, and a slot no call
+ * filled is told by its own flag */
+float __real_asinf(float);
+float __real_acosf(float);
+
+#define ARC_MEMO 512
+
+struct arc_memo {
+    uint32_t in, out, filled;
+};
+
+static inline uint32_t arc_word(float f)
+{
+    uint32_t u;
+
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+static inline float arc_kept(struct arc_memo *memo, float a, float (*real)(float))
+{
+    uint32_t bits = arc_word(a);
+    struct arc_memo *slot = &memo[(bits * 2654435761U) >> 23 & (ARC_MEMO - 1)];
+    float out;
+
+    if (slot->filled && slot->in == bits) {
+        memcpy(&out, &slot->out, sizeof out);
+        return out;
+    }
+    out = real(a);
+    slot->filled = 0;
+    slot->in = bits;
+    slot->out = arc_word(out);
+    slot->filled = 1;
+    return out;
+}
+
+float __wrap_asinf(float a)
+{
+    static struct arc_memo memo[ARC_MEMO];
+
+    return arc_kept(memo, a, __real_asinf);
+}
+
+float __wrap_acosf(float a)
+{
+    static struct arc_memo memo[ARC_MEMO];
+
+    return arc_kept(memo, a, __real_acosf);
+}
