@@ -983,11 +983,14 @@ static uint32_t point_alpha(uint32_t alpha, enum alpha_mode mode,
     return (uint32_t)sa_ftrc((float)((double)value * 255.0)) & 0xff;
 }
 
+/* value of 1 as 0 to 255, rounded down: past 0 and short of 255 the
+ * conversion's truncation is floor's, and either side holds to its end, so
+ * no call of the C library's floor is made, four a color */
 static uint32_t channel(double value)
 {
-    double scaled = floor(value * 255.0);
+    double scaled = value * 255.0;
 
-    return scaled < 0.0 ? 0 : scaled > 255.0 ? 255 : (uint32_t)scaled;
+    return !(scaled > 0.0) ? 0 : scaled >= 255.0 ? 255 : (uint32_t)scaled;
 }
 
 static uint32_t argb(double a, double r, double g, double b)
