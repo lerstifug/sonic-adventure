@@ -297,3 +297,46 @@ int32_t __wrap_njPopMatrix(uint32_t n)
     memcpy(xmtrx(), _nj_current_matrix_ptr_, 16 * sizeof(float));
     return 1;
 }
+
+/* the translation's own (asm2c.py's C for the game's call), which the link's
+ * wrap reaches as __real_ */
+uintptr_t __real_njInvertMatrix(uintptr_t m);
+
+/* m inverted in place, or XMTRX where m is null, and 1, or 0 where its
+ * determinant is 0. the assembly (sdk/ninja/njInvertMatrix.c) reads the
+ * sixteen words it inverts and writes the sixteen it gives, and keeps the
+ * rest: its memory path touches no XMTRX, its current path writes only
+ * XMTRX, njDetMatrix reads alone, and its other stores lie on its own stack
+ * past R15. so the same words give the same words, and the inverses it last
+ * made are kept by their words: the collision inverts each object's matrix
+ * again each picture, the same for an object that stands still */
+#define INVERSES 64
+static struct {
+    uint32_t in[16], out[16];
+    uintptr_t result;
+    uint32_t current; /* 1 for XMTRX's, 2 for memory's, 0 for none */
+} inverses[INVERSES];
+
+uintptr_t __wrap_njInvertMatrix(uintptr_t m)
+{
+    float *at = m ? (float *)m : xmtrx();
+    uint32_t words[16], hash = 0;
+    uint32_t current = m ? 2U : 1U;
+
+    memcpy(words, at, sizeof words);
+    for (int i = 0; i < 16; i++) {
+        hash = (hash ^ words[i]) * 0x9e3779b1U;
+    }
+    hash = (hash ^ hash >> 16) & (INVERSES - 1);
+    if (inverses[hash].current == current && memcmp(inverses[hash].in, words, sizeof words) == 0) {
+        memcpy(at, inverses[hash].out, sizeof words);
+        return inverses[hash].result;
+    }
+    uintptr_t result = __real_njInvertMatrix(m);
+
+    memcpy(inverses[hash].in, words, sizeof words);
+    memcpy(inverses[hash].out, at, sizeof words);
+    inverses[hash].result = result;
+    inverses[hash].current = current;
+    return result;
+}

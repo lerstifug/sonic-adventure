@@ -316,7 +316,7 @@ $(PS2)/stubs.o: $(PS2)/stubs.c $(PS2_NEEDS)
 # PSP, the sound's atomics are libatomic's, and the pads are libpadx's
 # (engine/ps2/window.cpp). The game's C calls Ninja's matrices written out
 # for the EE (engine/ps2/matrix.c), where the assembly calls its own
-PS2_MATRIX_WRAPS := njRotateX njRotateY njRotateZ njRotateXYZ njTranslate njTranslateV njCalcPoint njCalcVector \
+PS2_MATRIX_WRAPS := njRotateX njRotateY njRotateZ njRotateXYZ njTranslate njTranslateV njCalcPoint njCalcVector njInvertMatrix \
 	njUnitVector njScalor njGetMatrix njPushMatrix njPopMatrix
 PS2_WRAPS := malloc calloc realloc memalign pad_scan frame_wait njDrawTriangle3D njDrawPolygon2D njDrawLine3D njDrawTexture njDrawPolygon kmRender \
 	$(PS2_MATRIX_WRAPS)
