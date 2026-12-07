@@ -62,6 +62,20 @@ static uint32_t ring[RING];
 static int watch_sema = -1;
 static uint8_t watch_stack[16 * 1024] __attribute__((aligned(16)));
 
+/* the last samples, the oldest first, most of them, for report.c's screen:
+ * none where no profile runs */
+int ps2_watch_samples(uint32_t *out, int most)
+{
+    uint32_t now = ticks;
+    int n = now < RING ? (int)now : RING;
+
+    n = n < most ? n : most;
+    for (int i = 0; i < n; i++) {
+        out[i] = ring[(now - (uint32_t)n + (uint32_t)i) % RING];
+    }
+    return n;
+}
+
 static void watch(void *arg)
 {
     unsigned long last = 0;

@@ -253,7 +253,8 @@ $(NATIVE_PROGRAMS:%=$(PS2)/program-%.o): $(PS2)/program-%.o: $(PS2)/program-%.r 
 # for MIPS's ELF. The EE's C library and kernel stand for the host's
 PS2_LIBC := $(PS2DEV)/ee/mips64r5900el-ps2-elf/lib
 PS2_LIBRARIES := $(addprefix $(PS2_LIBC)/,libc.a libm.a libcglue.a libkernel.a libcdvd.a libpthread.a \
-	libpthreadglue.a libstdc++.a) $(if $(PS2_GOALS),$(shell $(PS2_CC) -print-libgcc-file-name 2> /dev/null))
+	libpthreadglue.a libstdc++.a) $(if $(PS2_GOALS),$(shell $(PS2_CC) -print-libgcc-file-name 2> /dev/null)) \
+	$(addprefix $(PS2_SDK)/ee/lib/,libdebug.a libeedebug.a)
 # The IOP's modules the sound loads (engine/ps2/window.cpp), as the
 # program's own bytes, which it loads from memory: audsrv's, and the sound
 # effects' voices' own (engine/ps2/iop/sa1snd.c), built as ps2sdk's
@@ -322,15 +323,17 @@ PS2_MATRIX_WRAPS := njRotateX njRotateY njRotateZ njRotateXYZ njTranslate njTran
 # and the assembly ask of the same words picture after picture: each answer
 # kept by its word (engine/ps2/matrix.c). And ps2sdk's _fstat, whose getstat
 # the BIOS's FILEIO answers by a DMA that can run SIF0 off its tags: an
-# fstat by lseek (engine/ps2/files.c)
+# fstat by lseek (engine/ps2/files.c). And its _write, whose words to the log
+# keep its last lines for the report on the screen (engine/ps2/report.c)
 PS2_WRAPS := malloc calloc realloc memalign pad_scan frame_wait njDrawTriangle3D njDrawPolygon2D njDrawLine3D njDrawTexture njDrawPolygon kmRender \
-	$(PS2_MATRIX_WRAPS) asinf acosf _fstat
+	$(PS2_MATRIX_WRAPS) asinf acosf _fstat _write
 # ps2sdk's linkfile calls the code's start _ftext, which gdfs.c's test of a
 # read into code knows by the GNU name
 PS2_LINK = $(PS2_CXX) -T$(PS2_SDK)/ee/startup/linkfile -L$(PS2_SDK)/ee/lib -Wl,-zmax-page-size=128 \
 	-Wl,--defsym,__executable_start=_ftext \
 	$(PS2_WRAPS:%=-Wl$(comma)--wrap=%) $$(awk '{ printf " -Wl,--defsym,%s=%s", $$1, $$2 }' $(PS2)/aliases.txt) \
-	$(PS2_MAIN_OBJ) $(PS2)/stubs.o -L$(GSKIT)/lib -lgskit -ldmakit -lpadx -laudsrv -lpatches -lstdc++ -latomic -lm
+	$(PS2_MAIN_OBJ) $(PS2)/stubs.o -L$(GSKIT)/lib -lgskit -ldmakit -lpadx -laudsrv -lpatches -ldebug -leedebug \
+	-lstdc++ -latomic -lm
 $(PS2)/main.elf: $(PS2_MAIN_OBJ) $(PS2)/stubs.o $(NATIVE_PROGRAMS:%=$(PS2)/program-%.o) $(PS2_LINK_TOOLS) \
 		$(PS2_MEMORY) $(PS2_NEEDS) $(PS2)/link.txt
 	@$(call status,link,$@)

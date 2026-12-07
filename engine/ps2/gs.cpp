@@ -71,6 +71,8 @@ extern "C" uint32_t VU1Model_CodeEnd __attribute__((section(".vudata")));
 
 /* the walk's figures (engine/psp/sa1/walk.h) */
 extern "C" uint32_t ps2_walk_load_us, ps2_walk_light_us;
+/* the log kept on a console's card as it goes (engine/ps2/report.c) */
+extern "C" void ps2_log_commit(void);
 /* the model path's figures (engine/ps2/sa1/models.h) */
 extern "C" uint32_t ps2_models_drawn, ps2_models_points, ps2_models_boxes, ps2_models_corners, ps2_models_ee,
     ps2_models_built, ps2_models_cached_corners, ps2_models_volatile, ps2_models_new_uv, ps2_models_settled;
@@ -676,6 +678,9 @@ void stuck(const char *what)
                     static_cast<unsigned>(end[4 * q]), static_cast<unsigned>(end[4 * q + 1]),
                     static_cast<unsigned>(end[4 * q + 2]), static_cast<unsigned>(end[4 * q + 3]));
         }
+        /* a console's card keeps the words now, where the wait goes on
+         * for good (report.c) */
+        ps2_log_commit();
     }
 }
 

@@ -21,7 +21,9 @@
  * fields 1 draws 480i a field's 224 lines at a time, and
  * dither 0 the dither of the 16-bit screen, vu 0 keeps every strip on the
  * EE, and models 1 draws the models by the PS2's own path, which comes in
- * stages (engine/ps2/sa1/models.h).
+ * stages (engine/ps2/sa1/models.h). catch 0 and watch 0 leave out the
+ * report on the screen of an exception and of a stall (report.c), and
+ * crash 1 or 2 takes an exception or freezes at vsync 300, to show it.
  *
  * the runner opens the engine, whose raster is the GS's (gs.cpp): the
  * adapter draws to it as the game calls. its window reads the pads
@@ -54,6 +56,7 @@ unsigned long native_vsyncs;
 int native_trace;
 void (*native_pace)(void);
 static unsigned long last_vsync, quit_vsync;
+static int crash_test, catching = 1, watching = 1;
 static void (*vsync_function)(void);
 static char game_stacks[GAME_STACK_SIZE + NATIVE_THREADS_BYTES]
     __attribute__((aligned(64)));
@@ -100,6 +103,16 @@ int ps2_vuclip = 1;
 /* the sampling profiler's (engine/ps2/profile.c) */
 static int sampling;
 void ps2_profile_start(void);
+/* the watch of a stall, which every run keeps unless the settings' watch 0
+ * (report.c) */
+void ps2_watch_start(void);
+void ps2_watch_stop(void);
+/* the log, kept on a drive's card as it goes, and the report of an
+ * exception on the screen (report.c) */
+FILE *ps2_log_open(const char *path, int commits);
+void ps2_log_commit(void);
+void ps2_log_close(void);
+void ps2_report_catch(void);
 /* the heap's reserve (heap.cpp) */
 void ps2_heap_reserve(void);
 /* the USB drive's drivers, for a program started from one (usb.cpp) */
@@ -134,6 +147,7 @@ void native_report(const char *why)
     native_report_state(stderr);
     psp_frame_report();
     fflush(stderr);
+    ps2_log_commit();
     if (sampling) {
         ps2_profile_count();
     }
@@ -171,8 +185,7 @@ void ps2_leave(void)
     report_end("the pad's reset");
     ps2_play_stop();
     fprintf(stderr, "sa1: the program leaves for the browser\n");
-    fflush(stderr);
-    fclose(stderr);
+    ps2_log_close();
     for (i = 0; i < 1000000 && ((*vif1 | *gif) & 0x100) != 0; i++) {
     }
     LoadExecPS2("rom0:OSDSYS", 1, browser);
@@ -183,6 +196,7 @@ void ps2_leave(void)
 
 static void report_end(const char *why)
 {
+    ps2_watch_stop();
     native_fpu_host();
     if (sampling) {
         ps2_profile_write("profile.bin");
@@ -199,6 +213,7 @@ static void report_end(const char *why)
     psp_sound_report();
     fprintf(stderr, "sa1: the run ends\n");
     fflush(stderr);
+    ps2_log_commit();
 }
 
 void syBtExit(void)
@@ -246,6 +261,15 @@ void native_vsync(void)
     }
     if (native_vsyncs == last_vsync) {
         end_run("done");
+    }
+    if (crash_test && native_vsyncs == 300) {
+        fprintf(stderr, "sa1: the settings' crash %d comes now\n", crash_test);
+        if (crash_test == 1) {
+            /* a trap, which PCSX2 takes as the console does */
+            __asm__ volatile("teq $0, $0");
+        }
+        for (;;) {
+        }
     }
 }
 
@@ -347,6 +371,20 @@ static int take_target(const char *name, const char *value)
         ps2_music = atoi(value);
         return 1;
     }
+    /* crash 1 or 2: at vsync 300 the run takes an exception, or freezes, to
+     * show report.c's screen */
+    if (!strcmp(name, "crash")) {
+        crash_test = atoi(value);
+        return 1;
+    }
+    if (!strcmp(name, "watch")) {
+        watching = atoi(value);
+        return 1;
+    }
+    if (!strcmp(name, "catch")) {
+        catching = atoi(value);
+        return 1;
+    }
     /* sample 1: the sampling profiler (profile.c) */
     if (!strcmp(name, "sample")) {
         sampling = atoi(value);
@@ -396,17 +434,23 @@ int main(int argc, char **argv)
     ps2_usb_open(argc > 0 ? argv[0] : NULL);
     /* the log beside the program, where the folder takes a file. the
      * console's own output keeps the run's words otherwise, as an
-     * emulator's log shows them */
-    if ((log = fopen(LOG, "w"))) {
-        setvbuf(log, NULL, _IOLBF, 0);
+     * emulator's log shows them. on a drive's card it closes and opens
+     * again at each report, so a run that freezes leaves it (report.c) */
+    if ((log = ps2_log_open(LOG, argc > 0 && argv[0] &&
+                                     (strncmp(argv[0], "mmce", 4) == 0 || strncmp(argv[0], "mass", 4) == 0)))) {
         stderr = log;
     }
-    fprintf(stderr, "sa1: the program runs\n");
+    fprintf(stderr, "sa1: the program runs from %s\n", argc > 0 && argv[0] ? argv[0] : "(no path)");
     if ((settings = native_settings_read(SETTINGS))) {
         native_settings_take(settings, SETTINGS, take_target);
         if (native_play_settings) {
             native_play_settings(settings, SETTINGS);
         }
+    }
+    /* an exception in the game's code shows its report on the screen,
+     * unless the settings' catch 0 leaves the kernel's own */
+    if (catching) {
+        ps2_report_catch();
     }
     if (!(first = native_disc_file("1ST_READ.BIN"))) {
         stand("no disc: the folder disc, beside the program, holds the "
@@ -428,6 +472,9 @@ int main(int argc, char **argv)
     native_threads_reserve();
     if (sampling) {
         ps2_profile_start();
+    }
+    if (watching) {
+        ps2_watch_start();
     }
     /* the heap's reserve against a request it can't meet (heap.cpp) */
     ps2_heap_reserve();

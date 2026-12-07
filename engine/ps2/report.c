@@ -1,0 +1,348 @@
+/* what a console run leaves when it stops: its log, kept on the card as it
+ * goes, and a report on the screen.
+ *
+ * the log (main.c's stderr) is a file's, line by line, and the link wraps
+ * the C library's _write (engine/mk/ps2.mk), so the log's last TAIL lines
+ * stay here too. a file on a drive's FAT, the memory card emulator's SD or
+ * a USB drive's, stands written only once it is closed, so a run that froze
+ * left none of its log there: where ps2_log_open's commits are on,
+ * ps2_log_commit closes the file and opens it again at its end, at each of
+ * main.c's reports (ten seconds apart) and as the GS's wait says it is
+ * stuck (gs.cpp). a run over PCSX2's host keeps its file open, as its
+ * writes land at once.
+ *
+ * the report (ps2_report_show) takes the screen from the game: VIF1's and
+ * the GIF's DMA stop, and ps2sdk's debug text prints why, the vsync, the
+ * game's thread's state, the DMA's and VIF1's registers, the EE's addresses
+ * a profile last sampled (profile.c, under sample 1), the registers of an
+ * exception, and the log's last lines. it comes where the EE takes an
+ * exception in the game's code (ps2_report_catch), or where the vsyncs
+ * stand still for STALL_SHOW seconds (ps2_watch_start): a photograph of the
+ * screen says what the log would. an address names its function by the
+ * run's main.elf's symbols */
+#include <debug.h>
+#include <delaythread.h>
+#include <ee_debug.h>
+#include <kernel.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+extern unsigned long native_vsyncs;
+extern int _fio_io_sema;
+
+#define TAIL 22
+#define TAIL_WIDTH 100
+
+static char tail[TAIL][TAIL_WIDTH];
+static int tail_line, tail_column;
+
+static const char *log_path;
+static int log_fd = -1, log_commits;
+static int game_thread = -1;
+
+int __real__write(int fd, const void *bytes, size_t count);
+int __wrap__write(int fd, const void *bytes, size_t count);
+
+int __wrap__write(int fd, const void *bytes, size_t count)
+{
+    if (fd >= 0 && fd == log_fd) {
+        const char *b = bytes;
+
+        for (size_t i = 0; i < count; i++) {
+            if (b[i] == '\n') {
+                tail[tail_line][tail_column] = 0;
+                tail_line = (tail_line + 1) % TAIL;
+                tail_column = 0;
+            } else if (tail_column < TAIL_WIDTH - 1) {
+                tail[tail_line][tail_column++] = b[i];
+            }
+        }
+        tail[tail_line][tail_column] = 0;
+    }
+    return __real__write(fd, bytes, count);
+}
+
+/* the log at path, line by line, its last lines kept; commits 1 closes and
+ * opens it again at each ps2_log_commit. NULL where it doesn't open */
+FILE *ps2_log_open(const char *path, int commits)
+{
+    FILE *log;
+
+    log_path = path;
+    log_commits = commits;
+    game_thread = GetThreadId();
+    if (!(log = fopen(path, "w"))) {
+        return NULL;
+    }
+    setvbuf(log, NULL, _IOLBF, BUFSIZ);
+    log_fd = fileno(log);
+    return log;
+}
+
+void ps2_log_commit(void)
+{
+    if (!log_commits || log_fd < 0) {
+        return;
+    }
+    fflush(stderr);
+    if (freopen(log_path, "a", stderr)) {
+        setvbuf(stderr, NULL, _IOLBF, BUFSIZ);
+        log_fd = fileno(stderr);
+    } else {
+        log_fd = -1;
+    }
+}
+
+/* the log's file closed, as the program leaves: its writes stand */
+void ps2_log_close(void)
+{
+    fflush(stderr);
+    if (log_fd >= 0) {
+        fclose(stderr);
+        log_fd = -1;
+    }
+}
+
+/* a profile's last sampled addresses (profile.c) */
+int ps2_watch_samples(uint32_t *out, int most);
+
+void ps2_report_show(const char *why, const EE_RegFrame *frame) __attribute__((noreturn));
+
+/* the watch of a stall: a thread above the game's, which waits on the GS by
+ * spinning, that wakes each second by DelayThread's alarm, as the sound's
+ * thread does. where the vsyncs stand still for STALL_SHOW seconds, the
+ * report takes the screen: a load from a drive takes some seconds, a freeze
+ * minutes. a watch woken by timer 1's interrupt, as the profile is, had
+ * the game's first file read stop in the kernel's alarms (a load from 0 at
+ * 0x82000), in PCSX2 */
+#define STALL_SHOW 30
+extern void *_gp;
+static volatile int watch_off;
+static uint8_t watch_stack[8 * 1024] __attribute__((aligned(16)));
+
+static void watch(void *arg)
+{
+    unsigned long last = (unsigned long)-1;
+    int still = 0;
+
+    (void)arg;
+    for (;;) {
+        DelayThread(1000000);
+        if (native_vsyncs != last || watch_off) {
+            last = native_vsyncs;
+            still = 0;
+        } else if (++still >= STALL_SHOW) {
+            ps2_report_show("the vsyncs stood still for 30 s", NULL);
+        }
+    }
+}
+
+void ps2_watch_start(void)
+{
+    ee_thread_t thread = {.func = (void *)watch,
+                          .stack = watch_stack,
+                          .stack_size = sizeof watch_stack,
+                          .gp_reg = &_gp,
+                          .initial_priority = 1};
+    int id;
+
+    if ((id = CreateThread(&thread)) >= 0) {
+        StartThread(id, NULL);
+    }
+}
+
+/* the run ended as it means to: its stand at its end is no stall */
+void ps2_watch_stop(void)
+{
+    watch_off = 1;
+}
+
+#define REG(a) (*(volatile uint32_t *)(a))
+
+static const char *cause_name(uint32_t code)
+{
+    static const char *const names[16] = {
+        "interrupt",        "TLB modified",      "TLB miss on a load", "TLB miss on a store",
+        "address on a load", "address on a store", "bus on a fetch",     "bus on a load or store",
+        "syscall",          "break",             "reserved instruction", "coprocessor unusable",
+        "overflow",         "trap",              "",                   ""};
+
+    return code < 16 ? names[code] : "";
+}
+
+/* the report on the screen, from now on the console's: never returns */
+void ps2_report_show(const char *why, const EE_RegFrame *frame) __attribute__((noreturn));
+
+void ps2_report_show(const char *why, const EE_RegFrame *frame)
+{
+    uint32_t chcr = REG(0x10009000), madr = REG(0x10009010), qwc = REG(0x10009020), tadr = REG(0x10009030);
+    uint32_t vif_stat = REG(0x10003c00), vif_code = REG(0x10003c80), gif_stat = REG(0x10003020);
+    uint32_t csr = REG(0x12001000);
+    uint32_t seen[64], at[16], counts[16];
+    int n = ps2_watch_samples(seen, 64), kinds = 0;
+    ee_thread_status_t game;
+    int known = game_thread >= 0 && ReferThreadStatus(game_thread, &game) >= 0;
+
+    /* VIF1's and the GIF's DMA stop, VIF1 and the GIF reset, so the debug
+     * text's own DMA reaches the GS */
+    ps2_watch_stop();
+    /* an exception's thread flushes what it wrote last: a lock it holds
+     * takes it again. the watch's leaves the log's buffer, which the game
+     * may hold */
+    if (frame) {
+        fflush(stderr);
+    }
+    REG(0x10009000) = 0;
+    REG(0x1000a000) = 0;
+    REG(0x10003c10) = 1;
+    REG(0x10003000) = 1;
+    init_scr();
+    scr_setCursor(0);
+    scr_printf("\n  sa1: %s, at vsync %lu\n\n", why, native_vsyncs);
+    if (frame) {
+        uint32_t code = (frame->cause >> 2) & 31;
+
+        scr_printf("  exception %u (%s): EPC %08x BadVAddr %08x\n", (unsigned)code, cause_name(code),
+                   (unsigned)frame->epc, (unsigned)frame->badvaddr);
+        scr_printf("  ra %08x sp %08x a0 %08x a1 %08x v0 %08x\n", (unsigned)frame->ra[0], (unsigned)frame->sp[0],
+                   (unsigned)frame->a0[0], (unsigned)frame->a1[0], (unsigned)frame->v0[0]);
+        scr_printf("  s0 %08x s1 %08x s2 %08x s3 %08x t9 %08x\n", (unsigned)frame->s0[0], (unsigned)frame->s1[0],
+                   (unsigned)frame->s2[0], (unsigned)frame->s3[0], (unsigned)frame->t9[0]);
+    }
+    if (known) {
+        scr_printf("  the game's thread: status %x, waits %u on %u%s\n", (unsigned)game.status,
+                   (unsigned)game.waitType, (unsigned)game.waitId,
+                   game.status & 4 && game.waitType == 2 && (int)game.waitId == _fio_io_sema ? " (the file lock)" : "");
+    }
+    scr_printf("  D1 CHCR %08x MADR %08x QWC %x TADR %08x\n", (unsigned)chcr, (unsigned)madr, (unsigned)qwc,
+               (unsigned)tadr);
+    scr_printf("  VIF1 STAT %08x CODE %08x, GIF STAT %08x, GS CSR %08x\n", (unsigned)vif_stat, (unsigned)vif_code,
+               (unsigned)gif_stat, (unsigned)csr);
+    /* the sampled addresses, the most often first */
+    for (int i = 0; i < n; i++) {
+        int k = 0;
+
+        while (k < kinds && at[k] != seen[i]) {
+            k++;
+        }
+        if (k == kinds) {
+            if (kinds == 16) {
+                continue;
+            }
+            at[kinds] = seen[i];
+            counts[kinds++] = 0;
+        }
+        counts[k]++;
+    }
+    if (kinds) {
+        scr_printf("  the EE's last %d samples, the most often first:\n ", n);
+        for (int shown = 0; shown < kinds && shown < 8; shown++) {
+            int best = 0;
+
+            for (int k = 1; k < kinds; k++) {
+                best = counts[k] > counts[best] ? k : best;
+            }
+            scr_printf(" %08x x%u%s", (unsigned)at[best], (unsigned)counts[best], shown % 4 == 3 ? "\n " : "");
+            counts[best] = 0;
+        }
+        scr_printf("\n");
+    }
+    scr_printf("  the log's last lines:\n");
+    {
+        /* the newest, as many as the screen's 28 rows of 16 lines hold
+         * below: debug text past the last row isn't shown */
+        int room = 27 - scr_getY(), shown = 0;
+
+        for (int i = 0; i < TAIL && shown < room; i++) {
+            shown += tail[(tail_line - i + TAIL) % TAIL][0] != 0;
+        }
+        /* the oldest of them first: age counts the lines back from the
+         * newest */
+        for (int age = shown - 1; age >= 0; age--) {
+            int found = -1;
+
+            for (int i = 0, k = 0; i < TAIL; i++) {
+                int at = (tail_line - i + TAIL) % TAIL;
+
+                if (tail[at][0] && k++ == age) {
+                    found = at;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                scr_printf("  %.76s\n", tail[found]);
+            }
+        }
+    }
+    /* then the log too, where its file still takes it: the game may hold
+     * the file lock, so the screen goes first */
+    fprintf(stderr, "sa1: the report: %s, at vsync %lu\n", why, native_vsyncs);
+    if (frame) {
+        fprintf(stderr, "sa1: exception %u at EPC %08x, BadVAddr %08x, ra %08x, sp %08x\n",
+                (unsigned)((frame->cause >> 2) & 31), (unsigned)frame->epc, (unsigned)frame->badvaddr,
+                (unsigned)frame->ra[0], (unsigned)frame->sp[0]);
+    }
+    ps2_log_commit();
+    for (;;) {
+        SleepThread();
+    }
+}
+
+/* an exception in the game's code: its frame kept, and the thread goes on
+ * at crashed, on a stack of its own, where the kernel's return lands, out
+ * of the exception's level, with the interrupts the code had */
+static EE_RegFrame crash;
+static uint8_t crash_stack[16 * 1024] __attribute__((aligned(16)));
+
+static void crashed(void) __attribute__((noreturn));
+
+static void crashed(void)
+{
+    ps2_report_show("the EE took an exception", &crash);
+}
+
+static int caught(EE_RegFrame *frame)
+{
+    static int once;
+
+    if (once++) {
+        for (;;) {
+        }
+    }
+    crash = *frame;
+    frame->epc = (uint32_t)(uintptr_t)crashed;
+    frame->sp[0] = (uint32_t)(uintptr_t)(crash_stack + sizeof crash_stack - 64);
+    frame->sp[1] = frame->sp[2] = frame->sp[3] = 0;
+    return 0;
+}
+
+/* the address and bus errors, a reserved instruction, an overflow and a
+ * trap. ee_dbg_install takes the TLB's refills (causes 1 to 3) and a
+ * coprocessor unusable (11) too, which the kernel's own answer: under
+ * libeedebug's, the SIF's RPCs ended on a client of 0 at the game's first
+ * file, in PCSX2. those go back to the kernel's handlers, and the kernel
+ * keeps the interrupts, syscalls and breaks */
+void ps2_report_catch(void)
+{
+    static const int causes[] = {4, 5, 6, 7, 10, 12, 13};
+    void *refill[4], *unusable = GetExceptionHandler(11);
+
+    for (int i = 1; i <= 3; i++) {
+        refill[i] = GetExceptionHandler(i);
+    }
+    if (ee_dbg_install(1) < 0) {
+        fprintf(stderr, "sa1: no exception's report: ee_dbg_install refused\n");
+        return;
+    }
+    for (unsigned i = 0; i < sizeof causes / sizeof causes[0]; i++) {
+        ee_dbg_set_level1_handler(causes[i], caught);
+    }
+    for (int i = 1; i <= 3; i++) {
+        SetVTLBRefillHandler(i, refill[i]);
+    }
+    SetVCommonHandler(11, unusable);
+    FlushCache(0);
+    FlushCache(2);
+}

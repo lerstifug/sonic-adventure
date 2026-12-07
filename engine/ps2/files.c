@@ -26,7 +26,14 @@ int __wrap__fstat(int fd, struct stat *st);
 
 int __wrap__fstat(int fd, struct stat *st)
 {
-    off_t at = lseek(fd, 0, SEEK_CUR);
+    off_t at;
+
+    /* a stream of no file's, as funopen's, asks of -1 */
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    at = lseek(fd, 0, SEEK_CUR);
     off_t end = at < 0 ? -1 : lseek(fd, 0, SEEK_END);
 
     if (end < 0 || lseek(fd, at, SEEK_SET) != at) {
