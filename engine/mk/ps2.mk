@@ -309,8 +309,12 @@ $(PS2)/stubs.o: $(PS2)/stubs.c $(PS2_NEEDS)
 # a run reads. A second name of 1ST_READ.BIN's is its symbol's by the link's
 # word. The adapter hangs on the calls psp.mk's PSP_WRAPS names, as on the
 # PSP, the sound's atomics are libatomic's, and the pads are libpadx's
-# (engine/ps2/window.cpp)
-PS2_WRAPS := malloc calloc realloc memalign pad_scan frame_wait njDrawTriangle3D njDrawPolygon2D njDrawLine3D njDrawTexture njDrawPolygon kmRender
+# (engine/ps2/window.cpp). The game's C calls Ninja's matrices written out
+# for the EE (engine/ps2/matrix.c), where the assembly calls its own
+PS2_MATRIX_WRAPS := njRotateX njRotateY njRotateZ njRotateXYZ njTranslate njTranslateV njCalcPoint njCalcVector \
+	njUnitVector njScalor njGetMatrix njPushMatrix njPopMatrix
+PS2_WRAPS := malloc calloc realloc memalign pad_scan frame_wait njDrawTriangle3D njDrawPolygon2D njDrawLine3D njDrawTexture njDrawPolygon kmRender \
+	$(PS2_MATRIX_WRAPS)
 # ps2sdk's linkfile calls the code's start _ftext, which gdfs.c's test of a
 # read into code knows by the GNU name
 PS2_LINK = $(PS2_CXX) -T$(PS2_SDK)/ee/startup/linkfile -L$(PS2_SDK)/ee/lib -Wl,-zmax-page-size=128 \
