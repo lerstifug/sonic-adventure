@@ -1183,12 +1183,20 @@ static uint8_t view_id(int placed)
 {
     sa_view now;
     uint32_t id = view_count;
+    /* the view the last call found, which most draws are under too: a
+     * picture's views differ each from each, so the one that matches is
+     * the one the search below would find */
+    static uint32_t last_found;
 
-    /* most draws are under the view the last one gave a record */
     _Static_assert(offsetof(sa_view, focal) == 12 * 4 && offsetof(sa_view, far_z) == 17 * 4 && sizeof(sa_view) == 18 * 4,
                    "view_now_is reads a view as its words");
+    if (last_found > 0 && last_found <= id && view_now_is(&views[last_found - 1])) {
+        views_placed[last_found - 1] += placed != 0;
+        return (uint8_t)last_found;
+    }
     if (id > 0 && view_now_is(&views[id - 1])) {
         views_placed[id - 1] += placed != 0;
+        last_found = id;
         return (uint8_t)id;
     }
     now = view_now();
@@ -1210,6 +1218,7 @@ static uint8_t view_id(int placed)
         emit(SA_REC_VIEW, &given, sizeof given, NULL, 0);
     }
     views_placed[id - 1] += placed != 0;
+    last_found = id;
     return (uint8_t)id;
 }
 
