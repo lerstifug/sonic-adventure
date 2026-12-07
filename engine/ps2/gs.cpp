@@ -3702,7 +3702,21 @@ static void model_put(pc::Held &r, uint32_t corner_words)
         pc::put(r, 0);
     }
     pc::put(r, pc::vif_code(pc::UNPACK_V4_32, pc::VU_MODEL_HEAD, pc::UNPACK_TOPS));
-    memcpy(pc::words(r) + r.at, model_terms, sizeof model_terms);
+    /* a qword at a time, by the EE's 128-bit loads and stores: the head
+     * starts a qword here, and memcpy, not knowing it, stored halves of
+     * doublewords, for every batch. GCC moves a 128-bit type by halves */
+    {
+        static_assert(pc::VU_MODEL_HEAD % 2 == 0, "the head goes two qwords at a time");
+        uint32_t *to = pc::words(r) + r.at;
+        const uint32_t *from = model_terms;
+
+        for (uint32_t i = 0; i < pc::VU_MODEL_HEAD * 4; i += 8) {
+            __asm__ volatile("lq $8, 0(%0)\n\tlq $9, 16(%0)\n\tsq $8, 0(%1)\n\tsq $9, 16(%1)"
+                             :
+                             : "r"(from + i), "r"(to + i)
+                             : "$8", "$9", "memory");
+        }
+    }
     r.model_head = r.at;
     r.at += pc::VU_MODEL_HEAD * 4;
 }
