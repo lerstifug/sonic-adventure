@@ -220,10 +220,66 @@ makes them once instead (done):
 
 Together, from the VU1 rewrite's baseline: Sky Deck 40.4 ms to 37.5, Chaos 0
 31.6 to 30.6, Windy Valley 27.4 to 24.4, Ice Cap 27.5 to 24.9, Red Mountain
-27.2 to 25.2, Station Square 25.0 to 23.2, Emerald Coast 23.2 to 21.3. Sky
+27.2 to 25.2, Mystic Ruins 25.0 to 23.2, Emerald Coast 23.2 to 21.3. Sky
 Deck alone passes 33 ms: its floor (no model) is 17.7, its land 8.2 and its
 objects 13.5 (`skip 1`, `skip 2`), the objects' all the walk's and the
 raster's, a draw at a time, with no one part past 5% of the picture.
+
+Then a part at a time, each exact: the tape's positions match, and play's
+math keeps its bits (ENGINE.md#numbers).
+
+- **The scene's blended triangles sorted by index.** `Scene::finish`'s stable
+  sort moved the triangles themselves, a state and three corners each; it
+  moves their indices now, by the same comparison. With `view_id`'s one
+  test, below: 0.8 ms of Sky Deck's picture, 1.8 of Chaos 0's, 1.3 of Ice
+  Cap's.
+- **Answers kept by their argument's word.** FSRRA, FSQRT, `asinf` and
+  `acosf` cost the EE hundreds of instructions each, FSRRA five of the
+  console's multiplies, FSQRT 64-bit squares by the runtime's calls, `asinf`
+  a software square root, and the game asks them of the same words picture
+  after picture: a slot by the word's hash keeps each answer
+  (`engine/numeric/fpu.c`, and the link's wraps of `asinf` and `acosf` in
+  `engine/ps2/matrix.c`). 0.9 ms of Sky Deck's picture together.
+- **The translation's C.** FCMP compares inline where every build agrees;
+  `asm2c.py` knows FPSCR.SZ at each FMOV (`sz_flow`), so a move is its
+  loads or stores alone, not a test of SZ; and the translation builds at
+  -O2, as the rest of the host's C does, where it built at -O1.
+- **Ninja's written-out matrices.** FIPR and FTRV summed inline;
+  `njInvertMatrix` keeps the inverses it last made, by the words it
+  inverted; a matrix moves by the EE's 128-bit loads and stores.
+- **A draw's smaller work.** A color's channels round down without the C
+  library's `floorf`; a REF past a REF opens no tag to close; the screen's
+  corners build in place; a picture's blends sort by key; a meshset's terms
+  are set member by member and the reach's slopes kept; a made texture is
+  found inline; a blend run keeps its place, and an unchanged place is one
+  test of its words; `view_id` tests a view's 18 words as one.
+- **The sound and the clock.** A stream takes its next sample inline,
+  decodes ADX a byte at a time, and mixes at the output's rate without its
+  fraction; the clock keeps its count for its second, and the date for its
+  count.
+- **Tried and left out.** The translation's registers in C's locals, written
+  back at each call and return: correct, and slower, as the float registers
+  went by integer ones and `polygon_find_heights`, the most of the
+  translation's time, spends it on its compares, not its registers. A
+  shortcut of FSQRT's: its samples were another function's.
+
+| | Before | After |
+|---|---|---|
+| Emerald Coast, act 1 | 21.3 | 18.3 |
+| Emerald Coast, act 2 | 11.7 | 9.5 |
+| Windy Valley, act 1 | 24.4 | 20.7 |
+| Speed Highway, act 1 | 12.5 | 10.1 |
+| Red Mountain, act 1 | 25.2 | 21.4 |
+| Sky Deck, act 3 | 37.5 | 32.4 |
+| Ice Cap, act 1 | 24.9 | 20.3 |
+| Chaos 0 | 30.6 | 25.5 |
+| Station Square, act 2 | 20.7 | 17.8 |
+| Mystic Ruins, act 1 | 23.2 | 19.6 |
+
+The EE's busy ms a picture, in PCSX2 (`build/ps2-speed/room` and
+`build/ps2-speed/fsqrt`). Every place holds 30 frames a second there now,
+Sky Deck's third act by 0.9 ms; a console, whose EE misses its caches,
+needs more (step 7).
 
 ### 3. Every opaque meshset by the cache
 
