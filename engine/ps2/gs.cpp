@@ -2048,6 +2048,19 @@ void draw_blends(Held &r)
             order[counts[b[i].key]++] = i;
         }
     }
+    /* the place a run of cached batches draws under, which stays from one
+     * batch to the next of the same: was is the picture's, put back before
+     * any other draw and at the end */
+    Placed was = r.place;
+    uint32_t placed = UINT32_MAX;
+    auto put_back = [&]() {
+        if (placed != UINT32_MAX) {
+            r.place = was;
+            r.place_serial++;
+            placed = UINT32_MAX;
+        }
+    };
+
     for (uint32_t i = 0; i < n;) {
         const Blend &at = b[order[i]];
         const Draw &d = at.d;
@@ -2056,13 +2069,17 @@ void draw_blends(Held &r)
         /* a cached batch of a model's, by VU1's model program, under its
          * own place and palette */
         if (at.corners != nullptr) {
-            Placed was = r.place;
-
             if (at.palette != NO_PALETTE && r.vu_palette != r.palette_keys[at.palette]) {
                 send_palette(r, at.palette);
             }
-            r.place = r.places[at.place];
-            r.place_serial++;
+            if (placed != at.place) {
+                if (placed == UINT32_MAX) {
+                    was = r.place;
+                }
+                r.place = r.places[at.place];
+                r.place_serial++;
+                placed = at.place;
+            }
             vu_batch_ref(r, d, &at.shade, at.corners, at.count);
             if (at.lit) {
                 /* its offset added over it untextured, as a kept strip's
@@ -2102,11 +2119,10 @@ void draw_blends(Held &r)
                 }
                 r.blend_lit++;
             }
-            r.place = was;
-            r.place_serial++;
             i++;
             continue;
         }
+        put_back();
         /* a kept strip, by VU1 whole, under its own place, and its
          * offset added over it untextured, at its own depth, as
          * send_packet's second pass adds it */
@@ -2146,6 +2162,7 @@ void draw_blends(Held &r)
         }
         i = j;
     }
+    put_back();
     b.clear();
     r.blend_corners.clear();
     drop_doomed(r);
@@ -3648,6 +3665,11 @@ extern "C" void psp_draw_screen(float focal_x, float focal_y, float center_x, fl
 
 extern "C" void psp_draw_place(const float *matrix)
 {
+    /* the place it holds already, as a run of the land's models under one
+     * matrix gives it: nothing moves, and the model's terms stand */
+    if (memcmp(matrix, held.place.matrix, sizeof held.place.matrix) == 0) {
+        return;
+    }
     memcpy(held.place.matrix, matrix, sizeof held.place.matrix);
     held.place_kept = false;
     held.place_serial++;

@@ -274,6 +274,57 @@ void Sound::stream_block(Stream &s, int32_t *mix, uint32_t frames)
     uint32_t step = static_cast<uint32_t>(
         (static_cast<uint64_t>(s.rate) << 16) / SA_PC_SOUND_RATE);
 
+    /* a step past one sample: following becomes current, and the next
+     * sample follows; false once the stream is done. stream_take's sample
+     * within the decoded block comes here, where the call was made for each
+     * frame; at a block's or the loop's or the file's end, the call */
+    auto advance = [&]() -> bool {
+        s.current[0] = s.following[0];
+        s.current[1] = s.following[1];
+        /* past the last sample, it plays once more, held */
+        if (s.ending) {
+            s.playing = false;
+            return false;
+        }
+        uint32_t n = s.next, in = n - s.block_at;
+
+        if (s.block_at != ~0U && in < ADX_CODES && n < (s.loops ? s.loop_end : s.samples)) {
+            s.following[0] = s.block[0][in];
+            if (s.channels > 1) {
+                s.following[1] = s.block[1][in];
+            }
+            s.next = n + 1;
+            return true;
+        }
+        s.ending = !stream_take(s, s.following);
+        if (s.ending) {
+            s.following[0] = s.current[0];
+            s.following[1] = s.current[1];
+        }
+        return true;
+    };
+
+    /* a stream at the output's rate, on a sample: each frame is current
+     * itself, the share of following 0, and each step one sample whole,
+     * so part stays 0, as the loop below would find frame by frame */
+    if (step == 65536 && s.part == 0) {
+        for (uint32_t i = 0; i < frames; i++) {
+            int32_t left = s.current[0];
+            int32_t right = s.current[right_channel];
+
+            if (mono_ && right_channel) {
+                left = right = left + right;
+            }
+            if (mix != nullptr) {
+                mix[2 * i] += (left * gain) >> GAIN_BITS;
+                mix[2 * i + 1] += (right * gain) >> GAIN_BITS;
+            }
+            if (!advance()) {
+                return;
+            }
+        }
+        return;
+    }
     for (uint32_t i = 0; i < frames; i++) {
         int32_t part = static_cast<int32_t>(s.part >> 1);
         int32_t left =
@@ -295,30 +346,8 @@ void Sound::stream_block(Stream &s, int32_t *mix, uint32_t frames)
         s.part += step;
         while (s.part >= 65536) {
             s.part -= 65536;
-            s.current[0] = s.following[0];
-            s.current[1] = s.following[1];
-            /* past the last sample, it plays once more, held */
-            if (s.ending) {
-                s.playing = false;
+            if (!advance()) {
                 return;
-            }
-            /* stream_take's sample within the decoded block, here, where
-             * the call was made for each frame; at a block's or the
-             * loop's or the file's end, the call */
-            uint32_t n = s.next, in = n - s.block_at;
-
-            if (s.block_at != ~0U && in < ADX_CODES && n < (s.loops ? s.loop_end : s.samples)) {
-                s.following[0] = s.block[0][in];
-                if (s.channels > 1) {
-                    s.following[1] = s.block[1][in];
-                }
-                s.next = n + 1;
-                continue;
-            }
-            s.ending = !stream_take(s, s.following);
-            if (s.ending) {
-                s.following[0] = s.current[0];
-                s.following[1] = s.current[1];
             }
         }
     }

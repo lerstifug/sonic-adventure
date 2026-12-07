@@ -404,7 +404,7 @@ static inline uint32_t models_mix(uint32_t h, uint32_t word)
  * few (src/effect/effect.c), and each read of them all is a cache's miss a
  * corner, each picture */
 #define MODELS_UV_ENDS 4
-static uint32_t models_uv_hash(const NJS_MESHSET *set, uint32_t corners)
+static inline __attribute__((always_inline)) uint32_t models_uv_hash(const NJS_MESHSET *set, uint32_t corners)
 {
     uint32_t h = 2166136261U;
     const uint32_t *words = (const uint32_t *)set->vertuv;
