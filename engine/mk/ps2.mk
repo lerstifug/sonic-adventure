@@ -135,7 +135,7 @@ $(PS2)/asm.c: engine/tools/asm2c.py $(foreach f,$(NATIVE_ASM),$(firstword $(subs
 	$(Q)python3 engine/tools/asm2c.py $@ $(NATIVE_ASM)
 $(PS2)/asm.o: $(PS2)/asm.c $(PS2_NEEDS)
 	@$(call status,ps2,$<)
-	$(Q)$(PS2_CC) $(PS2_HOST_CFLAGS) -O1 -w -MD -MP -c -o $@ $<
+	$(Q)$(PS2_CC) $(PS2_HOST_CFLAGS) -w -MD -MP -c -o $@ $<
 PS2_READ := $(filter-out $(call play_math_$(PS2_MATH),$(PS2)/obj/engine/numeric),$(filter $(PS2)/obj/%,$(PS2_GAME_OBJ)))
 $(PS2_READ): $(PS2)/obj/%.o: $(PS2)/obj/%.d
 $(PS2_READ:.o=.d) $(PS2)/asm.d: ;
