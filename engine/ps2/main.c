@@ -105,6 +105,8 @@ void ps2_heap_reserve(void);
 /* the USB drive's drivers, for a program started from one (usb.cpp) */
 int ps2_usb_open(const char *program);
 void ps2_profile_write(const char *path);
+/* the profile's samples count from here on (profile.c) */
+void ps2_profile_count(void);
 
 /* the FPU's FCR31 for the game, as the PSP's runner sets it. the EE always
  * rounds toward zero and flushes a denormal, as the SH-4's FPSCR has the
@@ -132,6 +134,9 @@ void native_report(const char *why)
     native_report_state(stderr);
     psp_frame_report();
     fflush(stderr);
+    if (sampling) {
+        ps2_profile_count();
+    }
 }
 
 /* the run's end: it reports where play got to, the hooks hear of the end,
