@@ -12,7 +12,7 @@
  * ground, near -855 46 1560, until he jumped, where the console's let him
  * by; exact FIPR and FTRV alone didn't, and doubled a picture's time. the
  * rest are fast.c's too, which this file holds under fast_ names for the
- * four */
+ * four, and for FSQRT, whose answers it keeps as FSRRA's (memo_kept) */
 #include "play_math.h"
 
 #define SA_NUMERIC_FPU
@@ -21,6 +21,7 @@
 #undef sa_fipr
 #undef sa_ftrv
 #undef sa_fsrra
+#undef sa_fsqrt
 
 /* the SH-4's FMAC rounds once, where the FPU's multiply and add round
  * twice */
@@ -50,29 +51,49 @@ void sa_ftrv(const float m[16], const float v[4], float out[4])
     out[3] = s3;
 }
 
+/* a normal positive word's answer of fast.c's, kept in a slot of memo by
+ * the word's hash, which only the same word reads. a zero, which no such
+ * word is, marks a slot empty. the game asks FSRRA and FSQRT again of the
+ * same words picture after picture */
+#define MEMO_SLOTS 1024
+
+struct memo_slot {
+    uint32_t in, out;
+};
+
+static inline int memo_takes(uint32_t bits)
+{
+    return (bits & MAGNITUDE) - 0x00800000U < 0x7f000000U && !(bits & SIGN);
+}
+
+static inline float memo_kept(struct memo_slot *memo, float a, uint32_t bits, float (*fast)(float))
+{
+    struct memo_slot *slot = &memo[(bits * 2654435761U) >> 22 & (MEMO_SLOTS - 1)];
+
+    if (slot->in != bits) {
+        slot->out = bits_of(fast(a));
+        slot->in = bits;
+    }
+    return float_of(slot->out);
+}
+
 /* the SH-4's FSRRA is its own approximation, which a divide by the FPU's
  * square root doesn't give. fast.c's takes five of the console's multiplies
- * for it, some hundreds of the EE's instructions, where the game asks it
- * again of the same words picture after picture: each normal positive
- * word's answer stays in a slot by its hash, which only the same word
- * reads. a zero, which no such word is, marks a slot empty */
-#define FSRRA_MEMO 1024
-
+ * for it, some hundreds of the EE's instructions */
 float sa_fsrra(float a)
 {
-    static struct {
-        uint32_t in, out;
-    } memo[FSRRA_MEMO];
+    static struct memo_slot memo[MEMO_SLOTS];
     uint32_t bits = bits_of(a);
 
-    if ((bits & MAGNITUDE) - 0x00800000U < 0x7f000000U && !(bits & SIGN)) {
-        uint32_t at = (bits * 2654435761U) >> 22 & (FSRRA_MEMO - 1);
+    return memo_takes(bits) ? memo_kept(memo, a, bits, fast_fsrra) : fast_fsrra(a);
+}
 
-        if (memo[at].in != bits) {
-            memo[at].out = bits_of(fast_fsrra(a));
-            memo[at].in = bits;
-        }
-        return float_of(memo[at].out);
-    }
-    return fast_fsrra(a);
+/* FSQRT, the root toward zero: fast.c's corrects the FPU's guess by 64-bit
+ * squares, which the EE makes by the runtime's calls */
+float sa_fsqrt(float a)
+{
+    static struct memo_slot memo[MEMO_SLOTS];
+    uint32_t bits = bits_of(a);
+
+    return memo_takes(bits) ? memo_kept(memo, a, bits, fast_fsqrt) : fast_fsqrt(a);
 }
