@@ -335,6 +335,30 @@ meshsets the EE makes and sorts: the ice, the glass, the effects.
   offset too, whose offset adds by VU1's second pass.
 - **Passes** where the objects' time halves in Ice Cap and Sky Deck.
 
+Most of it came with steps 1 to 3: a blended meshset goes by
+`ps2_vu_batch_later`, its batches the cache's, and the EE's strips go to VU1
+too. Of Sky Deck's third act's 264 blends a picture, 169 go as the models'
+batches and 86 as the EE's strips by VU1; the EE makes 566 corners. Its
+picture, by the `skip` switches (`build/ps2-speed/skip1`, `skip2`): the
+floor 13.9 ms, the land 7.1, the objects 11.4. Ice Cap's: 12.3, 2.0, 6.0.
+The objects passed their halving; Sky Deck's floor is now the most of it.
+
+- **Tried and left out**, each timed over every place, their pictures as
+  before:
+  - The model's materials as the last draw made them, where its materials'
+    words, attrs, texlist and alpha matched and each texture looked up the
+    same. Sky Deck kept 149 of its 420 models' a picture, and every place
+    went 0.1 to 0.2 ms slower: the compares cost what `material_as_drawn`
+    did, a miss both. Its samples were most of them the loop's around it.
+  - The sound's thread, asking audsrv for its room every 4 ms, slept the
+    time the ring takes to play out what it lacked: still 3.4 asks a piece,
+    as the room comes in steps, and no place moved. The samples by the
+    semaphores' calls (`DeleteSema`'s bucket, 1.3% of Sky Deck) aren't its.
+- What's left of the EE's time is spread: in Sky Deck's profile no function
+  of the raster's passes 2.6%, and a step's samples go to the start of the
+  next (PCSX2 tests its interrupts at a block's end), so a small function's
+  share is its callers'. A trim of 0.1 ms is within a run's noise.
+
 ### 7. And only where a place still passes 33 ms
 
 - **VU1's program, scheduled** (done): `model.vsm` waited out each step's
