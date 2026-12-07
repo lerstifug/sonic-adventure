@@ -231,6 +231,7 @@ void Scene::open(uint32_t blend, float reach)
      * World's lenses_ */
     lenses_.reserve(2 + LENSES);
     blend_list_.reserve(BLENDS);
+    blend_order_.reserve(BLENDS);
 #ifdef SA_SMALL
     /* the PSP's scene draws no model, so it places and lights no points */
     return;
@@ -956,14 +957,23 @@ void Scene::lines(const sa_triangles &t, const sa_point *points,
 void Scene::finish()
 {
     /* the PowerVR's lists in order: opaque, then blend. a host's sort goes
-     * from the farthest, and keeps the draws' order in a tie */
+     * from the farthest, and keeps the draws' order in a tie. the sort moves
+     * the triangles' indices, not the triangles, each a state and three
+     * corners: a stable sort's order is the comparison's alone */
+    blend_order_.resize(blend_list_.size());
+    for (uint32_t i = 0; i < blend_order_.size(); i++) {
+        blend_order_[i] = i;
+    }
     if (blend_ != SA_PC_BLEND_PIXEL) {
         bool by_draw = blend_ == SA_PC_BLEND_DRAW;
         bool by_own = blend_ == SA_PC_BLEND_TRIANGLE;
+        const BlendTriangle *list = blend_list_.data();
 
         std::stable_sort(
-            blend_list_.begin(), blend_list_.end(),
-            [by_draw, by_own](const BlendTriangle &a, const BlendTriangle &b) {
+            blend_order_.begin(), blend_order_.end(),
+            [by_draw, by_own, list](uint32_t ia, uint32_t ib) {
+                const BlendTriangle &a = list[ia], &b = list[ib];
+
                 if (a.screen != b.screen) {
                     return b.screen;
                 }
@@ -975,7 +985,9 @@ void Scene::finish()
                                 : false;
             });
     }
-    for (const BlendTriangle &t : blend_list_) {
+    for (uint32_t i : blend_order_) {
+        const BlendTriangle &t = blend_list_[i];
+
         add(vertices_, batches_, t.state, t.corners, 3);
     }
     blend_list_.clear();

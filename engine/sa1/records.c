@@ -1160,27 +1160,33 @@ static sa_view view_now(void)
  * draw on the screen needs no view of its own, and then takes SA_VIEWS. a
  * view counts each draw it places, so a caller asks once nothing else can
  * lose its draw */
+/* a float's bits */
+static inline uint32_t view_word(float f)
+{
+    uint32_t u;
+
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+
 /* whether view is Ninja's view now, word by word as view_now would make
- * it, without making it */
+ * it, without making it: each word's difference gathered, and one test of
+ * them all, as most draws are under the view the last found, whose every
+ * word the test reads anyway */
 static inline int view_now_is(const sa_view *view)
 {
     const uint32_t *v = (const uint32_t *)_nj_view_matrix_;
     const uint32_t *w = (const uint32_t *)view;
-    const float screen[6] = {sa1_screen.scale_x, sa1_screen.scale_y, sa1_screen.cx,
-                             sa1_screen.cy,      sa1_screen.near_clip, _nj_far_clip_};
-    const uint32_t *s = (const uint32_t *)screen;
+    uint32_t apart = 0;
 
     for (int j = 0; j < 3; j++) {
-        if (w[4 * j] != v[j] || w[4 * j + 1] != v[4 + j] || w[4 * j + 2] != v[8 + j] || w[4 * j + 3] != v[12 + j]) {
-            return 0;
-        }
+        apart |= (w[4 * j] ^ v[j]) | (w[4 * j + 1] ^ v[4 + j]) | (w[4 * j + 2] ^ v[8 + j]) |
+                 (w[4 * j + 3] ^ v[12 + j]);
     }
-    for (int i = 0; i < 6; i++) {
-        if (w[12 + i] != s[i]) {
-            return 0;
-        }
-    }
-    return 1;
+    apart |= (w[12] ^ view_word(sa1_screen.scale_x)) | (w[13] ^ view_word(sa1_screen.scale_y)) |
+             (w[14] ^ view_word(sa1_screen.cx)) | (w[15] ^ view_word(sa1_screen.cy)) |
+             (w[16] ^ view_word(sa1_screen.near_clip)) | (w[17] ^ view_word(_nj_far_clip_));
+    return apart == 0;
 }
 
 static uint8_t view_id(int placed)

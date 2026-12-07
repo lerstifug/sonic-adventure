@@ -168,6 +168,8 @@ private:
     std::vector<Vertex> vertices_;
     std::vector<Batch> batches_;
     std::vector<BlendTriangle> blend_list_;
+    /* blend_list_'s indices in the order finish() draws them */
+    std::vector<uint32_t> blend_order_;
     float reach_ = 0.0F;
     std::vector<float> places_; /* 3 rows of 4 each */
     /* a draw's points as placed() places and lights them. these keep their
