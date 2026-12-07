@@ -713,7 +713,7 @@ static void models_forget(void);
 static uint32_t texture_named(const NJS_TEXLIST *list, uint32_t index,
                               const char *name)
 {
-    uint64_t key = texture_key(list, index);
+    uint64_t key;
     uint32_t attr;
     uint32_t id;
 
@@ -722,6 +722,7 @@ static uint32_t texture_named(const NJS_TEXLIST *list, uint32_t index,
         return walk_texture(list, index);
     }
 #endif
+    key = texture_key(list, index);
     if (key == 0) {
         return SA_CAP_NONE;
     }

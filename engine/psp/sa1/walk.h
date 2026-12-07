@@ -66,12 +66,77 @@ static int walk_refused;
  * as begin_picture found */
 static int walk_open;
 
+/* a slot's texture made, at its first draw: walk_texture_at's call, out
+ * of its line, which every draw after the first passes by */
+static void __attribute__((noinline)) walk_texture_make(uint32_t slot, uint32_t texaddr, uint32_t attr,
+                                                        const void *named)
+{
+    const NJS_TEXMEMLIST *memory = native_widen(texaddr);
+    uint32_t game = native_fpu_host();
+    uint32_t made = 0;
+#ifdef _EE
+    uint32_t load_began = sceKernelGetSystemTimeLow();
+#endif
+
+    if (attr & NJD_TEXATTR_TYPE_MEMORY) {
+        const NJS_TEXINFO *info = named;
+
+        if (info) {
+            uint32_t type = info->texsurface.Type >> 16;
+            uint32_t layout = type >> 8 & 0xff;
+
+            made = psp_texture_texels(
+                type & 0xff, layout, info->texsurface.nWidth,
+                info->texsurface.nHeight, info->texaddr,
+                texels_bytes(layout, info->texsurface.nWidth,
+                             info->texsurface.nHeight));
+        }
+    } else {
+        made = psp_texture_load(memory->globalIndex, named,
+                                native_texture_file(texaddr));
+    }
+    native_fpu_game(game);
+    if (made == 0) {
+        const NJS_TEXINFO *info =
+            attr & NJD_TEXATTR_TYPE_MEMORY ? named : NULL;
+
+        fprintf(stderr,
+                "sa1: the raster made no texture of global index %u: %s "
+                "%s, type %x, %u by %u\n",
+                (unsigned)memory->globalIndex,
+                info ? "the game's own texels" : "the disc's",
+                info || !named ? "" : (const char *)named,
+                info ? (unsigned)(info->texsurface.Type >> 16) : 0,
+                info ? (unsigned)info->texsurface.nWidth : 0,
+                info ? (unsigned)info->texsurface.nHeight : 0);
+    }
+    walk_textures[slot].tried = 1;
+#ifdef _EE
+    {
+        uint32_t took = sceKernelGetSystemTimeLow() - load_began;
+
+        ps2_walk_load_us += took;
+        if (native_trace) {
+            fprintf(stderr,
+                    "sa1: the walk made texture %u of slot %u, global index %u, %s, in %u us, at vsync %lu\n",
+                    (unsigned)made, (unsigned)slot, (unsigned)memory->globalIndex,
+                    attr & NJD_TEXATTR_TYPE_MEMORY ? "from the game's texels" : "from the disc",
+                    (unsigned)took, native_vsyncs);
+        }
+    }
+#endif
+    walk_textures[slot].made = made <= UINT16_MAX ? (uint16_t)made : 0;
+    if (made > UINT16_MAX) {
+        psp_texture_free(made);
+    }
+}
+
 /* the raster's texture of the record of texture memory at texaddr, made at
  * its first draw: from the disc, by the record's index, named's name and
  * its file, or under NJD_TEXATTR_TYPE_MEMORY from the texels named's
  * NJS_TEXINFO holds. PSP_TEXTURE_FAILED where the raster makes none */
-static uint32_t walk_texture_at(uint32_t texaddr, uint32_t attr,
-                                const void *named)
+static inline uint32_t walk_texture_at(uint32_t texaddr, uint32_t attr,
+                                       const void *named)
 {
     uint32_t slot = native_texture_slot(texaddr);
 
@@ -80,64 +145,7 @@ static uint32_t walk_texture_at(uint32_t texaddr, uint32_t attr,
         return PSP_TEXTURE_FAILED;
     }
     if (!walk_textures[slot].tried) {
-        const NJS_TEXMEMLIST *memory = native_widen(texaddr);
-        uint32_t game = native_fpu_host();
-        uint32_t made = 0;
-#ifdef _EE
-        uint32_t load_began = sceKernelGetSystemTimeLow();
-#endif
-
-        if (attr & NJD_TEXATTR_TYPE_MEMORY) {
-            const NJS_TEXINFO *info = named;
-
-            if (info) {
-                uint32_t type = info->texsurface.Type >> 16;
-                uint32_t layout = type >> 8 & 0xff;
-
-                made = psp_texture_texels(
-                    type & 0xff, layout, info->texsurface.nWidth,
-                    info->texsurface.nHeight, info->texaddr,
-                    texels_bytes(layout, info->texsurface.nWidth,
-                                 info->texsurface.nHeight));
-            }
-        } else {
-            made = psp_texture_load(memory->globalIndex, named,
-                                    native_texture_file(texaddr));
-        }
-        native_fpu_game(game);
-        if (made == 0) {
-            const NJS_TEXINFO *info =
-                attr & NJD_TEXATTR_TYPE_MEMORY ? named : NULL;
-
-            fprintf(stderr,
-                    "sa1: the raster made no texture of global index %u: %s "
-                    "%s, type %x, %u by %u\n",
-                    (unsigned)memory->globalIndex,
-                    info ? "the game's own texels" : "the disc's",
-                    info || !named ? "" : (const char *)named,
-                    info ? (unsigned)(info->texsurface.Type >> 16) : 0,
-                    info ? (unsigned)info->texsurface.nWidth : 0,
-                    info ? (unsigned)info->texsurface.nHeight : 0);
-        }
-        walk_textures[slot].tried = 1;
-#ifdef _EE
-        {
-            uint32_t took = sceKernelGetSystemTimeLow() - load_began;
-
-            ps2_walk_load_us += took;
-            if (native_trace) {
-                fprintf(stderr,
-                        "sa1: the walk made texture %u of slot %u, global index %u, %s, in %u us, at vsync %lu\n",
-                        (unsigned)made, (unsigned)slot, (unsigned)memory->globalIndex,
-                        attr & NJD_TEXATTR_TYPE_MEMORY ? "from the game's texels" : "from the disc",
-                        (unsigned)took, native_vsyncs);
-            }
-        }
-#endif
-        walk_textures[slot].made = made <= UINT16_MAX ? (uint16_t)made : 0;
-        if (made > UINT16_MAX) {
-            psp_texture_free(made);
-        }
+        walk_texture_make(slot, texaddr, attr, named);
     }
     if (walk_textures[slot].made == 0) {
         walk_refused = 1;
