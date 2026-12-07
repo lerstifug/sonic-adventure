@@ -34,16 +34,20 @@ float sa_fipr(const float a[4], const float b[4])
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
 }
 
+/* each sum whole before any goes out, where out may be v: written out, as
+ * the loop over a stack array took the EE half again as long */
 void sa_ftrv(const float m[16], const float v[4], float out[4])
 {
-    float sums[4];
-    int i;
+    float v0 = v[0], v1 = v[1], v2 = v[2], v3 = v[3];
+    float s0 = m[0] * v0 + m[4] * v1 + m[8] * v2 + m[12] * v3;
+    float s1 = m[1] * v0 + m[5] * v1 + m[9] * v2 + m[13] * v3;
+    float s2 = m[2] * v0 + m[6] * v1 + m[10] * v2 + m[14] * v3;
+    float s3 = m[3] * v0 + m[7] * v1 + m[11] * v2 + m[15] * v3;
 
-    for (i = 0; i < 4; i++) {
-        sums[i] =
-            m[i] * v[0] + m[i + 4] * v[1] + m[i + 8] * v[2] + m[i + 12] * v[3];
-    }
-    memcpy(out, sums, sizeof sums);
+    out[0] = s0;
+    out[1] = s1;
+    out[2] = s2;
+    out[3] = s3;
 }
 
 /* the SH-4's FSRRA is its own approximation, which a divide by the FPU's
