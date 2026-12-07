@@ -164,6 +164,11 @@ $(PS2)/obj/engine/psp/%.o: engine/psp/%.c $(PS2_NEEDS)
 	@$(call status,ps2,$<)
 	$(Q)mkdir -p $(@D)
 	$(Q)$(PS2_CC) $(PS2_HOST_CFLAGS) $(PS2_HOST_WARN) -MD -MP -c -o $@ $<
+# Ninja's written-out matrices take FIPR's and FTRV's sums inline where play
+# math's build is fpu's, whose they are (engine/ps2/matrix.c)
+ifeq ($(PS2_MATH),fpu)
+$(PS2)/obj/engine/ps2/matrix.o: PS2_HOST_CFLAGS += -DPS2_MATH_FPU
+endif
 $(PS2)/obj/engine/ps2/%.o: engine/ps2/%.c $(PS2_NEEDS)
 	@$(call status,ps2,$<)
 	$(Q)mkdir -p $(@D)

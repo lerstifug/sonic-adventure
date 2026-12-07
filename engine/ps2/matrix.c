@@ -32,6 +32,34 @@ static float *xmtrx(void)
     return at;
 }
 
+/* FIPR and FTRV: where play math's build is fpu's (engine/mk/ps2.mk), its
+ * sums as engine/numeric/fpu.c makes them, each in its order, inline here,
+ * where a call of each made the EE's frame and the matrix calls make
+ * thousands a picture. any other build's are its own calls */
+#ifdef PS2_MATH_FPU
+static inline float fipr(const float a[4], const float b[4])
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+}
+
+static inline void ftrv(const float m[16], const float v[4], float out[4])
+{
+    float v0 = v[0], v1 = v[1], v2 = v[2], v3 = v[3];
+    float s0 = m[0] * v0 + m[4] * v1 + m[8] * v2 + m[12] * v3;
+    float s1 = m[1] * v0 + m[5] * v1 + m[9] * v2 + m[13] * v3;
+    float s2 = m[2] * v0 + m[6] * v1 + m[10] * v2 + m[14] * v3;
+    float s3 = m[3] * v0 + m[7] * v1 + m[11] * v2 + m[15] * v3;
+
+    out[0] = s0;
+    out[1] = s1;
+    out[2] = s2;
+    out[3] = s3;
+}
+#else
+#define fipr sa_fipr
+#define ftrv sa_ftrv
+#endif
+
 /* sdk/ninja/njGlobal.c's */
 extern float *_nj_current_matrix_ptr_;
 extern int32_t _max_stack_size_;
@@ -85,8 +113,8 @@ static void turn(float *m, enum axis axis, uint32_t ang)
 
     turn_vectors(axis, ang, a, b);
     if (!m) {
-        sa_ftrv(x, a, ra);
-        sa_ftrv(x, b, rb);
+        ftrv(x, a, ra);
+        ftrv(x, b, rb);
         memcpy(&x[first], ra, sizeof ra);
         memcpy(&x[second], rb, sizeof rb);
         return;
@@ -97,8 +125,8 @@ static void turn(float *m, enum axis axis, uint32_t ang)
         memcpy(mixed, x, sizeof mixed);
         memcpy(&mixed[first], &m[first], 4 * sizeof(float));
         memcpy(&mixed[second], &m[second], 4 * sizeof(float));
-        sa_ftrv(mixed, a, ra);
-        sa_ftrv(mixed, b, rb);
+        ftrv(mixed, a, ra);
+        ftrv(mixed, b, rb);
         memcpy(&m[first], ra, sizeof ra);
         memcpy(&m[second], rb, sizeof rb);
     }
@@ -142,14 +170,14 @@ static void translate(float *m, float x, float y, float z)
     if (!m) {
         float *xm = xmtrx(), r[4];
 
-        sa_ftrv(xm, v, r);
+        ftrv(xm, v, r);
         memcpy(&xm[12], r, sizeof r);
         return;
     }
     for (int i = 0; i < 4; i++) {
         float column[4] = {m[i], m[4 + i], m[8 + i], m[12 + i]};
 
-        m[12 + i] = sa_fipr(column, v);
+        m[12 + i] = fipr(column, v);
     }
 }
 
@@ -171,7 +199,7 @@ void __wrap_njCalcPoint(const float *m, const float *ps, float *pd)
     if (!m) {
         float r[4];
 
-        sa_ftrv(xmtrx(), v, r);
+        ftrv(xmtrx(), v, r);
         pd[2] = r[2];
         pd[1] = r[1];
         pd[0] = r[0];
@@ -180,7 +208,7 @@ void __wrap_njCalcPoint(const float *m, const float *ps, float *pd)
     for (int i = 0; i < 3; i++) {
         float column[4] = {m[i], m[4 + i], m[8 + i], m[12 + i]};
 
-        pd[i] = sa_fipr(column, v);
+        pd[i] = fipr(column, v);
     }
 }
 
@@ -191,17 +219,17 @@ void __wrap_njCalcVector(const float *m, const float *vs, float *vd)
     float v[4] = {vs[0], vs[1], vs[2], 0.0F}, r[4];
 
     if (!m) {
-        sa_ftrv(xmtrx(), v, r);
+        ftrv(xmtrx(), v, r);
     } else {
         for (int i = 0; i < 3; i++) {
             float column[4] = {m[i], m[4 + i], m[8 + i], 0.0F};
 
-            r[i] = sa_fipr(column, v);
+            r[i] = fipr(column, v);
         }
     }
     r[3] = 0.0F;
     if (_nj_matrix_flag_) {
-        float scale = sa_fsrra(sa_fipr(r, r));
+        float scale = sa_fsrra(fipr(r, r));
 
         r[2] *= scale;
         r[1] *= scale;
@@ -216,7 +244,7 @@ void __wrap_njCalcVector(const float *m, const float *vs, float *vd)
 float __wrap_njUnitVector(float *v)
 {
     float f[4] = {v[0], v[1], v[2], 0.0F};
-    float squared = sa_fipr(f, f), scale = sa_fsrra(squared);
+    float squared = fipr(f, f), scale = sa_fsrra(squared);
 
     v[2] = f[2] * scale;
     v[1] = f[1] * scale;
@@ -228,7 +256,7 @@ float __wrap_njScalor(const float *v)
 {
     float f[4] = {v[0], v[1], v[2], 0.0F};
 
-    return sa_fsqrt(sa_fipr(f, f));
+    return sa_fsqrt(fipr(f, f));
 }
 
 void __wrap_njGetMatrix(float *m)
