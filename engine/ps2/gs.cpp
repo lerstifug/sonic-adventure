@@ -461,7 +461,7 @@ struct Held {
     /* the strips the walk's cut sent VU1, the triangles it cut on the EE,
      * and the triangles the blends' sort took */
     /* apply's calls, and those the last draw's state served */
-    uint32_t applies = 0, applies_kept = 0;
+    uint32_t applies = 0, applies_kept = 0, draws_joined = 0;
     uint32_t cut_vu = 0, cut_ee = 0, blend_triangles = 0, blend_strips = 0, batches_cached = 0, blend_batches = 0;
     /* the triangles the EE's own path took, by where they came from: the
      * walk's cut, its kept strips, the scene's batches in the world, and
@@ -1175,7 +1175,7 @@ bool place(Held &r, Texture *t)
 /* send what d changes of the registers. a texture binds first, which may
  * send its texels ahead of the draw. tfx overrides the draw's texture
  * function where it isn't -1 */
-void apply(Held &r, const Draw &d)
+void apply_state(Held &r, const Draw &d)
 {
     uint64_t values[12], names[12];
     int count = 0;
@@ -1319,6 +1319,19 @@ void apply(Held &r, const Draw &d)
     r.applied_ok = true;
 }
 
+/* d's state, where it isn't the last draw's: the sort puts draws of one
+ * state together, and a draw of the last's state, K and all, returns here
+ * before apply_state's frame is made */
+inline void apply(Held &r, const Draw &d)
+{
+    if (r.applied_ok && r.sent && d.texture == r.bound && d.k == r.applied.k && d.same_but_k(r.applied)) {
+        r.applies++;
+        r.applies_kept++;
+        return;
+    }
+    apply_state(r, d);
+}
+
 /* the deferred draws (RENDERER.md's stage 2). while a picture is open, an
  * opaque draw sends neither its state nor its texture: its bytes, as VIF1
  * takes them, go to the picture's staging, and a record keeps its state,
@@ -1390,8 +1403,25 @@ void begin_draw(Held &r, const Draw &d, uint32_t words_most, bool palette, bool 
         apply(r, d);
         return;
     }
-    Held::Deferred rec = {d, palette ? r.palette_now : NO_PALETTE, 0, 0, false,
-                          static_cast<uint32_t>(r.deferred.size()), state_key(d), d.texture, 0};
+    uint32_t lit_by = palette ? r.palette_now : NO_PALETTE;
+
+    /* a draw of the last record's state and palette, whose words would
+     * follow its words in the staging, joins it: one record, one place in
+     * the sort and one REF where there were two */
+    if (!follows && !r.deferred.empty()) {
+        Held::Deferred &last = r.deferred.back();
+
+        if (last.second == 0 && last.end == r.parked.at && last.end != last.first && last.palette == lit_by &&
+            last.d.k == d.k && last.d.same_but_k(d)) {
+            swap_out(r);
+            r.recording = true;
+            r.base_deferred = true;
+            r.draws_joined++;
+            return;
+        }
+    }
+    Held::Deferred rec = {d, lit_by, 0, 0, false, static_cast<uint32_t>(r.deferred.size()), state_key(d), d.texture,
+                          0};
 
     if (follows) {
         const Held::Deferred &base = r.deferred.back();
@@ -3379,9 +3409,12 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
                 static_cast<unsigned>(ps2_models_kept / 1024), static_cast<unsigned>(ps2_models_short),
                 static_cast<unsigned>(ps2_models_emptied), static_cast<unsigned>(ps2_models_room / 1024),
                 static_cast<unsigned>(r.mirrors_short));
-        fprintf(stderr, "sa1: the draws' states: %u applied, %u of them as the last's or apart in K alone\n",
-                static_cast<unsigned>(r.applies / r.timed), static_cast<unsigned>(r.applies_kept / r.timed));
-        r.applies = r.applies_kept = 0;
+        fprintf(stderr,
+                "sa1: the draws' states: %u applied, %u of them as the last's or apart in K alone; %u draws "
+                "joined the last's record\n",
+                static_cast<unsigned>(r.applies / r.timed), static_cast<unsigned>(r.applies_kept / r.timed),
+                static_cast<unsigned>(r.draws_joined / r.timed));
+        r.applies = r.applies_kept = r.draws_joined = 0;
         ps2_models_short = ps2_models_emptied = 0;
         r.mirrors_short = 0;
         r.taken_back = 0;

@@ -1156,10 +1156,42 @@ static sa_view view_now(void)
  * draw on the screen needs no view of its own, and then takes SA_VIEWS. a
  * view counts each draw it places, so a caller asks once nothing else can
  * lose its draw */
+/* whether view is Ninja's view now, word by word as view_now would make
+ * it, without making it */
+static int view_now_is(const sa_view *view)
+{
+    const uint32_t *v = (const uint32_t *)_nj_view_matrix_;
+    const uint32_t *w = (const uint32_t *)view;
+    const float screen[6] = {sa1_screen.scale_x, sa1_screen.scale_y, sa1_screen.cx,
+                             sa1_screen.cy,      sa1_screen.near_clip, _nj_far_clip_};
+    const uint32_t *s = (const uint32_t *)screen;
+
+    for (int j = 0; j < 3; j++) {
+        if (w[4 * j] != v[j] || w[4 * j + 1] != v[4 + j] || w[4 * j + 2] != v[8 + j] || w[4 * j + 3] != v[12 + j]) {
+            return 0;
+        }
+    }
+    for (int i = 0; i < 6; i++) {
+        if (w[12 + i] != s[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static uint8_t view_id(int placed)
 {
-    sa_view now = view_now();
+    sa_view now;
     uint32_t id = view_count;
+
+    /* most draws are under the view the last one gave a record */
+    _Static_assert(offsetof(sa_view, focal) == 12 * 4 && offsetof(sa_view, far_z) == 17 * 4 && sizeof(sa_view) == 18 * 4,
+                   "view_now_is reads a view as its words");
+    if (id > 0 && view_now_is(&views[id - 1])) {
+        views_placed[id - 1] += placed != 0;
+        return (uint8_t)id;
+    }
+    now = view_now();
 
     _Static_assert(sizeof now % 4 == 0, "a view is whole words");
     while (id > 0 && !same_words((const uint32_t *)&views[id - 1],

@@ -677,20 +677,38 @@ static int models_ball(const float *m, const float *center, float radius, float 
     float vx = center[0] * m[0] + center[1] * m[4] + center[2] * m[8] + m[12];
     float vy = center[0] * m[1] + center[1] * m[5] + center[2] * m[9] + m[13];
     float vz = center[0] * m[2] + center[1] * m[6] + center[2] * m[10] + m[14];
-    float fx = sa1_screen.scale_x, fy = sa1_screen.scale_y;
-    float ox = sa1_screen.cx - 320.0F, oy = sa1_screen.cy - 240.0F;
-    /* each side's plane through the eye, as a and b over x or y and z */
-    float planes[4][3] = {{-fx, reach * 320.0F - ox, vx}, {fx, reach * 320.0F + ox, vx},
-                          {-fy, reach * 240.0F - oy, vy}, {fy, reach * 240.0F + oy, vy}};
+    /* each side's plane through the eye, as a and b over x or y and z, and
+     * the length of (a, b), made again only where the screen or the reach
+     * moved: the same for each batch of a picture */
+    static float made[5] = {0.0F, 0.0F, 0.0F, 0.0F, -1.0F};
+    static float sides[4][3];
+    float p[4] = {vx, vx, vy, vy};
     int across = 0;
 
+    if (sa1_screen.scale_x != made[0] || sa1_screen.scale_y != made[1] || sa1_screen.cx != made[2] ||
+        sa1_screen.cy != made[3] || reach != made[4]) {
+        float fx = sa1_screen.scale_x, fy = sa1_screen.scale_y;
+        float ox = sa1_screen.cx - 320.0F, oy = sa1_screen.cy - 240.0F;
+        float ab[4][2] = {{-fx, reach * 320.0F - ox}, {fx, reach * 320.0F + ox}, {-fy, reach * 240.0F - oy},
+                          {fy, reach * 240.0F + oy}};
+
+        for (int i = 0; i < 4; i++) {
+            sides[i][0] = ab[i][0];
+            sides[i][1] = ab[i][1];
+            sides[i][2] = sqrtf(ab[i][0] * ab[i][0] + ab[i][1] * ab[i][1]);
+        }
+        made[0] = sa1_screen.scale_x;
+        made[1] = sa1_screen.scale_y;
+        made[2] = sa1_screen.cx;
+        made[3] = sa1_screen.cy;
+        made[4] = reach;
+    }
     if (vz + radius < 1.0F) {
         return 1;
     }
     across = vz - radius < 1.0F;
     for (int i = 0; i < 4; i++) {
-        float a = planes[i][0], b = planes[i][1];
-        float d = (a * planes[i][2] + b * vz) / sqrtf(a * a + b * b);
+        float d = (sides[i][0] * p[i] + sides[i][1] * vz) / sides[i][2];
 
         if (d < -radius) {
             return 1;
