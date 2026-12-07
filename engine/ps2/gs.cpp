@@ -2014,22 +2014,39 @@ void draw_blends(Held &r)
     }
     r.most_blends = std::max<uint32_t>(r.most_blends, n);
     r.blend_triangles += n;
-    /* a counting sort by key, the farthest first: each key's count, then
-     * the place each key starts at, the largest keys from 0, then the
-     * triangles in their keys' places, each key's in the order they came */
-    memset(counts, 0, sizeof counts);
-    for (const Blend &bl : b) {
-        counts[bl.key]++;
-    }
-    for (uint32_t k = DEPTH_KEYS, at = 0; k-- > 0;) {
-        uint32_t here = counts[k];
-
-        counts[k] = at;
-        at += here;
-    }
+    /* by key, the farthest first, each key's in the order they came. a
+     * picture's few hundred sort as words of the key's distance from the
+     * largest over the index, which order the same, where a counting sort
+     * cleared and ran over all DEPTH_KEYS keys each picture; past a few
+     * thousand, the counting sort: each key's count, then the place each
+     * key starts at, the largest keys from 0, then the triangles in their
+     * keys' places */
     order.resize(n);
-    for (uint32_t i = 0; i < n; i++) {
-        order[counts[b[i].key]++] = i;
+    if (n <= DEPTH_KEYS / 4) {
+        static std::vector<uint64_t> words;
+
+        words.resize(n);
+        for (uint32_t i = 0; i < n; i++) {
+            words[i] = static_cast<uint64_t>(DEPTH_KEYS - 1 - b[i].key) << 32 | i;
+        }
+        std::sort(words.begin(), words.end());
+        for (uint32_t i = 0; i < n; i++) {
+            order[i] = static_cast<uint32_t>(words[i]);
+        }
+    } else {
+        memset(counts, 0, sizeof counts);
+        for (const Blend &bl : b) {
+            counts[bl.key]++;
+        }
+        for (uint32_t k = DEPTH_KEYS, at = 0; k-- > 0;) {
+            uint32_t here = counts[k];
+
+            counts[k] = at;
+            at += here;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            order[counts[b[i].key]++] = i;
+        }
     }
     for (uint32_t i = 0; i < n;) {
         const Blend &at = b[order[i]];
@@ -3348,10 +3365,17 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
         float su = d.texture != nullptr ? d.texture->su : 0.0F;
         float sv = d.texture != nullptr ? d.texture->sv : 0.0F;
 
-        in.clear();
-        for (uint32_t i = batch.first; i < batch.first + batch.count && i < vertices.size(); i++) {
+        /* the corners into their room in place, where each went by a copy
+         * of its own; a corner of the last's words takes the last's color,
+         * as a sprite's four share theirs */
+        uint32_t end = batch.first + batch.count;
+        uint32_t made = 0;
+
+        end = end < batch.first || end > vertices.size() ? static_cast<uint32_t>(vertices.size()) : end;
+        in.resize(end > batch.first ? end - batch.first : 0);
+        for (uint32_t i = batch.first; i < end; i++) {
             const Vertex &f = vertices[i];
-            Corner c;
+            Corner &c = in[made];
             float x = f.at[0], y = f.at[1], z = f.at[2];
 
             if (screen) {
@@ -3374,11 +3398,18 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
             }
             c.u = f.uv[0] * su;
             c.v = f.uv[1] * sv;
-            color_of(f.base, f.offset, d, c);
-            in.push_back(c);
+            if (made > 0 && f.base == vertices[i - 1].base && f.offset == vertices[i - 1].offset) {
+                const Corner &last = in[made - 1];
+
+                c.r = last.r, c.g = last.g, c.b = last.b, c.a = last.a;
+                c.or_ = last.or_, c.og = last.og, c.ob = last.ob, c.fog = last.fog;
+            } else {
+                color_of(f.base, f.offset, d, c);
+            }
+            made++;
         }
         r.from = screen ? Held::FROM_SCREEN : Held::FROM_SCENE;
-        send_triangles(r, d, s, in.data(), static_cast<uint32_t>(in.size()), screen);
+        send_triangles(r, d, s, in.data(), made, screen);
         r.from = Held::FROM_SCENE;
     }
     if (!blends_drawn) {
