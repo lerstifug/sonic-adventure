@@ -222,8 +222,11 @@ static float walk_density(const NJS_MODEL *model, const NJS_MESHSET *set)
     } kept[WALK_DENSITIES];
     /* two ways a slot: a stage's meshsets meet by their addresses' hash
      * often enough that one way made each again by turns, by the FPU's
-     * floats, where a double is libgcc's */
-    uint32_t slot = ((uint32_t)(uintptr_t)set >> 2) * 2654435761U >> 20 & (WALK_DENSITIES - 1);
+     * floats, where a double is libgcc's. a slot is an even entry and the
+     * one after it: where each hash named its own entry first, two meshsets
+     * of one pair's hashes took each other's place at every draw, Sky
+     * Deck's sixty a picture */
+    uint32_t slot = ((uint32_t)(uintptr_t)set >> 2) * 2654435761U >> 20 & (WALK_DENSITIES - 2);
     const Sint16 *at = set->meshes;
     uint32_t points = (uint32_t)model->nbPoint, corner = 0;
     float texels = 0.0F, area = 0.0F;
