@@ -60,6 +60,23 @@ static inline void ftrv(const float m[16], const float v[4], float out[4])
 #define ftrv sa_ftrv
 #endif
 
+/* a matrix's 16 words from from to to, by the EE's 128-bit loads and stores
+ * where both lie on qwords, as XMTRX and Ninja's stack do: memcpy, not
+ * knowing it, moved halves of doublewords, unaligned, 32 instructions for
+ * 8 */
+static inline void copy_matrix(float *to, const float *from)
+{
+    if ((((uintptr_t)to | (uintptr_t)from) & 15) == 0) {
+        __asm__ volatile("lq $8, 0(%1)\n\tlq $9, 16(%1)\n\tlq $10, 32(%1)\n\tlq $11, 48(%1)\n\t"
+                         "sq $8, 0(%0)\n\tsq $9, 16(%0)\n\tsq $10, 32(%0)\n\tsq $11, 48(%0)"
+                         :
+                         : "r"(to), "r"(from)
+                         : "$8", "$9", "$10", "$11", "memory");
+        return;
+    }
+    memcpy(to, from, 16 * sizeof(float));
+}
+
 /* sdk/ninja/njGlobal.c's */
 extern float *_nj_current_matrix_ptr_;
 extern int32_t _max_stack_size_;
@@ -261,7 +278,7 @@ float __wrap_njScalor(const float *v)
 
 void __wrap_njGetMatrix(float *m)
 {
-    memcpy(m, xmtrx(), 16 * sizeof(float));
+    copy_matrix(m, xmtrx());
 }
 
 /* XMTRX into the stack's slot, and the slot moves on: the new one takes
@@ -274,12 +291,12 @@ int32_t __wrap_njPushMatrix(const float *m)
         return 0;
     }
     _stack_size_++;
-    memcpy(top, x, 16 * sizeof(float));
+    copy_matrix(top, x);
     _nj_current_matrix_ptr_ = top + 16;
     if (!m) {
-        memcpy(top + 16, x, 16 * sizeof(float));
+        copy_matrix(top + 16, x);
     } else {
-        memcpy(x, m, 16 * sizeof(float));
+        copy_matrix(x, m);
     }
     return 1;
 }
@@ -294,7 +311,7 @@ int32_t __wrap_njPopMatrix(uint32_t n)
     }
     _stack_size_ = (int32_t)depth;
     _nj_current_matrix_ptr_ -= 16 * n;
-    memcpy(xmtrx(), _nj_current_matrix_ptr_, 16 * sizeof(float));
+    copy_matrix(xmtrx(), _nj_current_matrix_ptr_);
     return 1;
 }
 

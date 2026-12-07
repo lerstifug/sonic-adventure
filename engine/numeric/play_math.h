@@ -38,4 +38,45 @@ void sa_ftrv(const float m[16], const float v[4], float out[4]);
 void sa_fsca(uint32_t angle, float out[2]);
 float sa_fsrra(float a);
 
+/* FCMP/GT and FCMP/EQ inline, for a caller that compares in a loop: where
+ * neither operand is a NaN or a denormal, every build orders the two alike,
+ * each as its magnitude, negated where its sign is set, so both zeros are
+ * one. a NaN or a denormal, which the builds take each its own way, goes to
+ * the build's sa_fcmp_gt and sa_fcmp_eq, whose bits these give. the bodies
+ * name no function but the library's, as a contract may name none of the
+ * header's (engine/tests/boundary.py) */
+typedef union {
+    float f;
+    uint32_t u;
+} sa_fcmp_word_;
+
+/* a zero, a normal or an infinity */
+static inline int sa_fcmp_plain_(uint32_t bits)
+{
+    uint32_t magnitude = bits & 0x7fffffffU;
+
+    return magnitude == 0 || magnitude - 0x00800000U <= 0x7f000000U;
+}
+
+static inline int32_t sa_fcmp_key_(uint32_t bits)
+{
+    int32_t magnitude = (int32_t)(bits & 0x7fffffffU);
+
+    return bits >> 31 ? -magnitude : magnitude;
+}
+
+static inline int32_t sa_fcmp_gt_inline(float a, float b)
+{
+    sa_fcmp_word_ x = {a}, y = {b};
+
+    return sa_fcmp_plain_(x.u) && sa_fcmp_plain_(y.u) ? sa_fcmp_key_(x.u) > sa_fcmp_key_(y.u) : sa_fcmp_gt(a, b);
+}
+
+static inline int32_t sa_fcmp_eq_inline(float a, float b)
+{
+    sa_fcmp_word_ x = {a}, y = {b};
+
+    return sa_fcmp_plain_(x.u) && sa_fcmp_plain_(y.u) ? sa_fcmp_key_(x.u) == sa_fcmp_key_(y.u) : sa_fcmp_eq(a, b);
+}
+
 #endif

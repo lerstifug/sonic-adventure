@@ -429,9 +429,9 @@ def instruction(unit, program, op, args):
     if op == 'FSRRA':
         return f'F.f[{fr(args[0])}] = sa_fsrra(F.f[{fr(args[0])}]);'
     if op == 'FCMP/GT':
-        return f'T = sa_fcmp_gt(F.f[{fr(args[1])}], F.f[{fr(args[0])}]);'
+        return f'T = sa_fcmp_gt_inline(F.f[{fr(args[1])}], F.f[{fr(args[0])}]);'
     if op == 'FCMP/EQ':
-        return f'T = sa_fcmp_eq(F.f[{fr(args[1])}], F.f[{fr(args[0])}]);'
+        return f'T = sa_fcmp_eq_inline(F.f[{fr(args[1])}], F.f[{fr(args[0])}]);'
     if op == 'FTRC':
         return f'FPUL = (uint32_t)sa_ftrc(F.f[{fr(args[0])}]);'
     if op == 'FLOAT':

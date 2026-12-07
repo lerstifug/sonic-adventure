@@ -8,7 +8,8 @@
  * the default build's FSRRA take a first guess from the FPU. no mode may
  * move their bits. given a count, the twelve seeded passes share that many
  * cases, and FTRV takes half as many. given "every", the test runs all 2^32
- * floats through FSRRA and FSQRT */
+ * floats through FSRRA and FSQRT. play_math.h's inline compares meet the
+ * build's own on each kind of operand and its edges */
 #include "play_math.h"
 
 #include <fenv.h>
@@ -191,6 +192,45 @@ static void compare_ftrv(const float *m, const float *v, const float *in)
     }
 }
 
+/* play_math.h's inline compares against the build's own, of a and b both
+ * ways and of a against itself and its negation */
+static void compare_pair(float a, float b)
+{
+    const float pairs[4][2] = {{a, b}, {b, a}, {a, a}, {a, float_of(bits_of(a) ^ 0x80000000U)}};
+    int k;
+
+    for (k = 0; k < 4; k++) {
+        float in[2] = {pairs[k][0], pairs[k][1]};
+
+        if (sa_fcmp_gt_inline(in[0], in[1]) != sa_fcmp_gt(in[0], in[1])) {
+            differ("FCMPG", in, 2, (uint32_t)sa_fcmp_gt_inline(in[0], in[1]), (uint32_t)sa_fcmp_gt(in[0], in[1]));
+        }
+        if (sa_fcmp_eq_inline(in[0], in[1]) != sa_fcmp_eq(in[0], in[1])) {
+            differ("FCMPE", in, 2, (uint32_t)sa_fcmp_eq_inline(in[0], in[1]), (uint32_t)sa_fcmp_eq(in[0], in[1]));
+        }
+    }
+}
+
+/* the compares over each kind of operand, the kinds mixed, and the edges:
+ * both zeros, the least and most denormals and normals, the infinities and
+ * NaNs, each against each */
+static void compares(unsigned long count)
+{
+    static const uint32_t edges[] = {0x00000000U, 0x00000001U, 0x007fffffU, 0x00800000U, 0x3f800000U,
+                                     0x7f7fffffU, 0x7f800000U, 0x7f800001U, 0x7fc00000U, 0x7fffffffU};
+    unsigned long i;
+    unsigned int e, f;
+
+    for (e = 0; e < 2 * sizeof edges / sizeof edges[0]; e++) {
+        for (f = 0; f < 2 * sizeof edges / sizeof edges[0]; f++) {
+            compare_pair(float_of(edges[e / 2] | (e & 1U) << 31), float_of(edges[f / 2] | (f & 1U) << 31));
+        }
+    }
+    for (i = 0; i < count; i++) {
+        compare_pair(operand((unsigned int)(i & 7)), operand((unsigned int)(i >> 3 & 7)));
+    }
+}
+
 static void products(unsigned long count)
 {
     unsigned long i;
@@ -263,6 +303,7 @@ int main(int argc, char **argv)
         count = strtoul(argv[1], NULL, 0);
     }
     every_angle();
+    compares(count);
     for (bits = 0x3f800000U; bits < 0x40800000U; bits++) {
         unary(float_of(bits));
     }
