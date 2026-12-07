@@ -737,13 +737,8 @@ void send_stream(Held &r, bool last);
 
 /* room for count words in the open CNT tag: a stream that would fill goes
  * at once, and a tag that would pass its most closes */
-void room(Held &r, uint32_t count)
+void room_made(Held &r, uint32_t count)
 {
-    /* the staging has no tags, and each draw saw its room at its start
-     * (begin_draw) */
-    if (!r.chain) {
-        return;
-    }
     if (r.at + count + STREAM_SPARE > STREAM_QWORDS * 4) {
         send_stream(r, false);
     }
@@ -752,6 +747,21 @@ void room(Held &r, uint32_t count)
         close_tag(r);
         open_tag(r);
     }
+}
+
+/* the staging has no tags, and each draw saw its room at its start
+ * (begin_draw). most calls find the tag open and room in it and in the
+ * stream, and return here, where room_made's call made a frame each time */
+inline void room(Held &r, uint32_t count)
+{
+    if (!r.chain) {
+        return;
+    }
+    if (r.tag >= 0 && r.at + count + STREAM_SPARE <= STREAM_QWORDS * 4 &&
+        (r.at - static_cast<uint32_t>(r.tag) + count) / 4 + 2 <= TAG_MOST) {
+        return;
+    }
+    room_made(r, count);
 }
 
 /* one of VIF1's own codes */
@@ -2594,13 +2604,27 @@ Draw draw_of(Held &r, const psp_state &s)
      * the density's texels to a unit of view space over the focal length's
      * pixels. the GS's level adds log2 of the depth */
     if (d.texture != nullptr && d.texture->levels > 1 && s.density > 0.0F && r.place.screen[0] > 0.0F) {
-        float texels = s.density * sqrtf(static_cast<float>(d.texture->width) * d.texture->height) / 255.0F;
-        float k = log2_near(texels / r.place.screen[0]) * 16.0F;
+        /* the last K made, by its texture's sides, density and focal
+         * length: a model's draws ask the same again and again */
+        static float made_density, made_focal;
+        static uint32_t made_width, made_height;
+        static int16_t made_k;
 
+        if (s.density != made_density || r.place.screen[0] != made_focal || d.texture->width != made_width ||
+            d.texture->height != made_height) {
+            float texels = s.density * sqrtf(static_cast<float>(d.texture->width) * d.texture->height) / 255.0F;
+            float k = log2_near(texels / r.place.screen[0]) * 16.0F;
+
+            made_density = s.density;
+            made_focal = r.place.screen[0];
+            made_width = d.texture->width;
+            made_height = d.texture->height;
+            made_k = static_cast<int16_t>(k < -2048.0F ? -2048
+                                          : k > 2047.0F ? 2047
+                                                        : static_cast<int>(k >= 0.0F ? k + 0.5F : k - 0.5F));
+        }
         d.mip = true;
-        d.k = static_cast<int16_t>(k < -2048.0F ? -2048
-                                   : k > 2047.0F ? 2047
-                                                 : static_cast<int>(k >= 0.0F ? k + 0.5F : k - 0.5F));
+        d.k = made_k;
     }
     return d;
 }
