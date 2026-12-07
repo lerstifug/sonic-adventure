@@ -80,10 +80,10 @@ stages'); half their time with no land stands in.
   room, and the cache refuses most of it.
 - **Three stay over: Sky Deck's third act, Ice Cap's first and Chaos 0.**
   Each needs its floor lower and its objects cheaper, steps 5 and 6.
-- **VU1 keeps up.** Its program takes 219 cycles a corner, 24 more to unpack
-  a packed one: 40,000 corners in a picture at 30 a second. Sky Deck's third
-  act, the most, sends 23,000. The cut adds to that for the few triangles
-  across a side.
+- **VU1 keeps up.** Its program took 219 cycles a corner, 24 more to unpack
+  a packed one: 40,000 corners in a picture at 30 a second. Scheduled (step
+  7), 56 and 7: 150,000. Sky Deck's third act, the most, sends 23,000. The
+  cut adds to that for the few triangles across a side.
 - **What's in a floor.** Profiled with no model, Chaos 0's 28 ms are the
   game's own logic for 40%; the C library and software floats for 25%, of
   which the engine's motions in doubles (`pose_of`, `blend_transform`,
@@ -260,9 +260,18 @@ meshsets the EE makes and sorts: the ice, the glass, the effects.
 
 ### 7. And only where a place still passes 33 ms
 
-- **VU1's program, scheduled**: `model.vsm` waits out each step's latency, at
-  219 cycles a corner; scheduled, 20 to 30. VU1 limits the picture once the
-  EE is fast, and a console needs the margin.
+- **VU1's program, scheduled** (done): `model.vsm` waited out each step's
+  latency, at 219 cycles a corner. `engine/tools/model_vsm.py` now writes its
+  loops, two corners at a time and their work interleaved: 105 cycles a
+  pair, 115 an env map's, and 25 to unpack four packed corners. It does less
+  work, too: the palette's entries come split (a channel a word, the color
+  whole and the offset over 256), the highlight's and the offset pass's
+  terms fold into the color's sum, the fog takes ERSQRT of the depth on the
+  EFU, out of the divide's way, and the cull's area is OPMULA and OPMSUB.
+  Its every output but the fog matches the program before; an unfogged
+  draw's fog, which the GS doesn't take, now reads the table too.
+  VU1 limits the picture once the EE is fast, and a console needs the
+  margin.
 - **Fewer batches**: a model's meshsets of one material joined, at the
   cache's making or the land's build, where SA1 draws 2,000 small ones a
   picture.

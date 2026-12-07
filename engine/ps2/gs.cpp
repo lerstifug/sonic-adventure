@@ -1341,17 +1341,18 @@ void send_palette(Held &r, uint32_t index);
 void flush_deferred(Held &r);
 
 /* a palette's entry as model.vsm reads it, from its color and offset, ARGB:
- * each's low 24 bits, red times 65536 plus green times 256 plus blue, a
- * whole number a float holds exactly; the color's alpha; and the most of the
- * offset's three, a highlight's */
+ * a channel a word, the color's red, green, blue and alpha, each a whole
+ * number, plus the offset's red, green and blue and the most of its three
+ * (a highlight's) over 256, which a float holds exactly. VU1 parts them
+ * with two conversions and a subtraction, all four at once */
 void palette_entry(float *f, uint32_t color, uint32_t offset)
 {
     uint32_t most = std::max(offset >> 16 & 0xff, std::max(offset >> 8 & 0xff, offset & 0xff));
 
-    f[0] = static_cast<float>(color & 0xffffffU);
-    f[1] = static_cast<float>(offset & 0xffffffU);
-    f[2] = static_cast<float>(color >> 24);
-    f[3] = static_cast<float>(most);
+    f[0] = static_cast<float>(color >> 16 & 0xff) + static_cast<float>(offset >> 16 & 0xff) / 256.0F;
+    f[1] = static_cast<float>(color >> 8 & 0xff) + static_cast<float>(offset >> 8 & 0xff) / 256.0F;
+    f[2] = static_cast<float>(color & 0xff) + static_cast<float>(offset & 0xff) / 256.0F;
+    f[3] = static_cast<float>(color >> 24) + static_cast<float>(most) / 256.0F;
 }
 
 /* a draw's state apart from its texture, for the sort */
@@ -2167,6 +2168,24 @@ void open_vu(Held &r)
     w[at++] = vif_code(VIF_BASE, 0, VU_BASE);
     w[at++] = vif_code(VIF_OFFSET, 0, VU_OFFSET);
     w[at++] = vif_code(VIF_STCYCL, 0, 1 | 1 << 8);
+    /* the fog table and the palette, before any picture sends its own: an
+     * unfogged model's corners read the table all the same (model.vsm),
+     * and a fog past 255 there would reach XYZF2's ADC bit */
+    while (at % 4 != 3) {
+        w[at++] = 0;
+    }
+    w[at++] = vif_code(UNPACK_V4_32, VU_FOG, 0);
+    for (uint32_t i = 0; i < VU_FOG * 4; i++) {
+        float none = 255.0F;
+
+        memcpy(w + at++, &none, sizeof none);
+    }
+    w[at++] = 0;
+    w[at++] = 0;
+    w[at++] = 0;
+    w[at++] = vif_code(UNPACK_V4_32, VU_PALETTE_ENTRIES & 0xff, VU_PALETTE);
+    memset(w + at, 0, VU_PALETTE_ENTRIES * 16);
+    at += VU_PALETTE_ENTRIES * 4;
     while (at % 4 != 0) {
         w[at++] = 0;
     }
@@ -2659,7 +2678,7 @@ Box box_of(const Placed &placed, const Screen &s, const psp_corner *corners, uin
 
 /* the picture's fog table to VU1, once its batches before are done: for
  * each step of the square root of 1/z times the density, the GS's fog at
- * the step's middle */
+ * the step's middle, in x for strip.vsm and in w for model.vsm */
 void send_vu_fog(Held &r)
 {
     room(r, 8 + VU_FOG * 4);
@@ -2676,8 +2695,8 @@ void send_vu_fog(Held &r)
         float alpha = fog_alpha(r.fog, r.fog.density != 0.0F ? root * root / r.fog.density : 0.0F);
 
         alpha = alpha < 0.0F ? 0.0F : alpha > 1.0F ? 1.0F : alpha;
-        f[4 * i] = 255.0F - alpha * 255.0F;
-        f[4 * i + 1] = f[4 * i + 2] = f[4 * i + 3] = 0.0F;
+        f[4 * i] = f[4 * i + 3] = 255.0F - alpha * 255.0F;
+        f[4 * i + 1] = f[4 * i + 2] = 0.0F;
     }
     r.at += VU_FOG * 4;
     r.vu_fog = true;
@@ -3730,54 +3749,76 @@ static void model_make(pc::Held &r, const pc::Draw &d, const struct ps2_vu_shade
 
     r.model_prim = GS_SETREG_PRIM(GS_PRIM_PRIM_TRISTRIP, 1, textured ? 1 : 0, fogged ? 1 : 0, d.blend ? 1 : 0, 0, 0,
                                   0, 0);
-    /* the words no term below writes are 0: qword 1's (the count and the
-     * packed word, model_tag's and the batch's), the light's w, qword 14's
-     * w and qword 15's x. the tags, 16 and 17, are model_tag's */
+    /* qword 1's count and packed word are model_tag's and the batch's; the
+     * tags, 16 and 17, model_tag's */
     w[4] = w[5] = w[6] = 0;
-    w[43] = w[59] = w[60] = 0;
     /* an env map's u and v, VU1's of each corner's normal */
     w[7] = shade->env ? 1 : 0;
-    /* the fog's terms, as send_vu gives strip.vsm them */
-    h[0] = r.fog.density;
-    h[1] = fogged ? 1.0F : 0.0F;
-    h[2] = fogged ? 0.0F : 255.0F;
-    h[3] = 4.0F;
+    /* the fog's: 4 times the square root of the density, which VU1 takes
+     * over the square root of each corner's depth, held to the table's
+     * steps, 4 to 63 (model.vsm) */
+    static float fog_density = 0.0F, fog_root = 0.0F;
+
+    if (r.fog.density != fog_density) {
+        fog_density = r.fog.density;
+        fog_root = 4.0F * sqrtf(fog_density > 0.0F ? fog_density : 0.0F);
+    }
+    h[0] = fog_root;
+    h[1] = 4.0F;
+    h[2] = 63.0F;
+    /* the light, times 127.5, a word of each of three qwords for VU1's
+     * dot with each corner's normal */
+    h[3] = shade->light[2] * 127.5F;
+    h[27] = shade->light[0] * 127.5F;
+    h[31] = shade->light[1] * 127.5F;
+    /* the matrix's rows, each's w its z: a point's w in view space is so
+     * its depth, which CLIP tests the rest against */
     memcpy(h + 8, r.place.matrix, 16 * sizeof(float));
+    h[11] = h[10];
+    h[15] = h[14];
+    h[19] = h[18];
+    h[23] = h[22];
     h[24] = r.place.screen[0];
     h[25] = r.place.screen[1] * pc::y_scale();
     h[26] = pc::DEPTH_MOST;
-    h[27] = high ? 0.0F : 1.0F;
     h[28] = r.place.screen[2] + static_cast<float>(r.gs->OffsetX) / 16.0F;
     h[29] = (r.place.screen[3] - pc::crop()) * pc::y_scale() + static_cast<float>(r.gs->OffsetY) / 16.0F;
-    /* a highlight's offset: the palette's, or each corner's own */
-    h[30] = high && !shade->corner_offsets ? 1.0F : 0.0F;
-    h[31] = high && shade->corner_offsets ? 1.0F : 0.0F;
-    /* the GS's 1 is 0x80: alpha always halved, the three where a texture
-     * modulates them */
+    /* an env map's u and v from its normal: 127.5 times it, plus 127.5 */
+    h[30] = 127.5F;
+    /* the GS's 1 is 0x80: alpha halved, the three where a texture
+     * modulates them. a highlight's alpha is its offset's most, unscaled */
     float halve = textured && !d.decal ? 128.0F / 255.0F : 1.0F;
 
     h[32] = h[33] = h[34] = halve;
-    h[35] = 128.0F / 255.0F;
-    h[36] = 1e30F;
-    h[37] = textured ? d.texture->su / 255.0F : 0.0F;
-    h[38] = textured ? d.texture->sv / 255.0F : 0.0F;
+    h[35] = high ? 1.0F : 128.0F / 255.0F;
+    h[36] = textured ? d.texture->su / 255.0F : 0.0F;
+    h[37] = textured ? d.texture->sv / 255.0F : 0.0F;
+    h[38] = 1e30F;
     h[39] = 2048.0F;
-    memcpy(h + 40, shade->light, 3 * sizeof(float));
+    /* the palette's entries, 64 to 319; the offset's scale within an
+     * entry; the first entry, plus 127.5 */
+    h[40] = 64.0F;
+    h[41] = 319.0F;
+    h[42] = 256.0F;
+    h[43] = 191.5F;
+    /* the palette color's scale and what adds to it, the palette offset's
+     * scale and the corner's own offset's most's: a highlight's alpha is
+     * the offset's most, the palette's or each corner's own (batch_ref
+     * gives an offset's pass the color's three for the offset's) */
     memcpy(h + 44, shade->scale, 4 * sizeof(float));
     memcpy(h + 48, shade->add, 4 * sizeof(float));
-    h[52] = 127.5F;
-    h[53] = 255.0F;
-    h[54] = 1.0F / 65536.0F;
-    h[55] = 1.0F / 256.0F;
-    h[56] = 65536.0F;
-    h[57] = 256.0F;
-    /* the near plane's depth, which VU1's clip cuts at */
-    h[58] = 1.0F;
-    /* the reach's sides for VU1's CLIP, as a corner's pixels
-     * before the divide over its depth, each side's the nearer to the
-     * center, and twice the near plane's depth (model.vsm) */
-    h[61] = 1.0F / (pc::REACH * 320.0F - fabsf(r.place.screen[2] - 320.0F));
-    h[62] = 1.0F / ((pc::REACH * 240.0F - fabsf(r.place.screen[3] - 240.0F)) * pc::y_scale());
+    h[52] = h[53] = h[54] = 0.0F;
+    h[56] = h[57] = h[58] = 0.0F;
+    h[47] = high ? 0.0F : shade->scale[3];
+    h[51] = high ? 0.0F : shade->add[3];
+    h[55] = high && !shade->corner_offsets ? 1.0F : 0.0F;
+    h[59] = high && shade->corner_offsets ? 1.0F : 0.0F;
+    /* the reach's sides for VU1's CLIP, as a corner's pixels before the
+     * divide over its depth, each side's the nearer to the center; the
+     * near plane's depth, which VU1's clip cuts at, and twice it */
+    h[60] = 1.0F / (pc::REACH * 320.0F - fabsf(r.place.screen[2] - 320.0F));
+    h[61] = 1.0F / ((pc::REACH * 240.0F - fabsf(r.place.screen[3] - 240.0F)) * pc::y_scale());
+    h[62] = 1.0F;
     h[63] = 2.0F;
 }
 
@@ -3932,8 +3973,17 @@ void batch_ref(Held &r, const float *corners, uint32_t count, bool offset_pass =
 
     model_put(r, 0);
     model_tag(r, count, UINT32_MAX);
-    pc::words(r)[r.model_head + 5] = 1;
-    pc::words(r)[r.model_head + 6] = offset_pass ? 1 : 0;
+    uint32_t *head = pc::words(r) + r.model_head;
+
+    head[5] = 1;
+    /* an offset's pass: each corner's palette offset takes the color's
+     * scale, and its palette color none (model.vsm's qwords 11 and 13) */
+    if (offset_pass) {
+        for (int k = 0; k < 3; k++) {
+            head[52 + k] = head[44 + k];
+            head[44 + k] = 0;
+        }
+    }
     if (r.recording) {
         pc::Held::Deferred &rec = r.deferred.back();
 
