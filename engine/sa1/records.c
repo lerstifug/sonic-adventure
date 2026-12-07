@@ -1161,7 +1161,7 @@ static sa_view view_now(void)
  * lose its draw */
 /* whether view is Ninja's view now, word by word as view_now would make
  * it, without making it */
-static int view_now_is(const sa_view *view)
+static inline int view_now_is(const sa_view *view)
 {
     const uint32_t *v = (const uint32_t *)_nj_view_matrix_;
     const uint32_t *w = (const uint32_t *)view;

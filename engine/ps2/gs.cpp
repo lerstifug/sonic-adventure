@@ -1479,8 +1479,13 @@ void send_chunk(Held &r, const uint32_t *from, uint32_t count)
     for (uint32_t done = 0; done < count;) {
         uint32_t n = std::min(count - done, TAG_MOST * 4);
 
-        room(r, 8);
-        close_tag(r);
+        /* past a REF no tag is open: room's tag would close empty, as
+         * nothing, where the stream has room */
+        if (!r.chain || r.tag >= 0 || r.direct >= 0 || r.at % 4 != 0 ||
+            r.at + 8 + STREAM_SPARE > STREAM_QWORDS * 4) {
+            room(r, 8);
+            close_tag(r);
+        }
         uint32_t *t = words(r) + r.at;
 
         t[0] = n / 4 | TAG_REF << 28;
