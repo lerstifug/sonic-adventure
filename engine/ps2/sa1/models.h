@@ -712,6 +712,54 @@ struct models_reach {
 #define MODELS_REACHES 1024
 static struct models_reach models_reach_at[MODELS_REACHES];
 
+/* the sums of words words from w into sums: each word's running sum, and
+ * the sum of those, so a word that moves or changes moves both, four lanes
+ * at a time by the EE's 128-bit adds (PADDW) where the words lie by qwords.
+ * a lane of 32 bits wraps; a shape that moves changes its sums all but
+ * never, and each qword takes three instructions where FNV-1a's multiplies
+ * took two a word */
+static void models_sum(const uint32_t *w, uint32_t words, uint32_t sums[8])
+{
+    uint32_t a = sums[0], b = sums[4];
+
+    while (words != 0 && ((uintptr_t)w & 15U) != 0) {
+        a += *w++;
+        b += a;
+        words--;
+    }
+    sums[0] = a;
+    sums[4] = b;
+    uint32_t qwords = words / 4;
+
+    if (qwords != 0) {
+        const uint32_t *end = w + qwords * 4;
+
+        __asm__ volatile(".set push\n\t.set noreorder\n\t"
+                         "lq $8, 0(%2)\n\t"
+                         "lq $9, 16(%2)\n"
+                         "1:\n\t"
+                         "lq $10, 0(%0)\n\t"
+                         "addiu %0, %0, 16\n\t"
+                         "paddw $8, $8, $10\n\t"
+                         "bne %0, %1, 1b\n\t"
+                         "paddw $9, $9, $8\n\t"
+                         "sq $8, 0(%2)\n\t"
+                         "sq $9, 16(%2)\n\t"
+                         ".set pop"
+                         : "+r"(w)
+                         : "r"(end), "r"(sums)
+                         : "$8", "$9", "$10", "memory");
+    }
+    a = sums[1];
+    b = sums[5];
+    for (uint32_t i = qwords * 4; i < words; i++) {
+        a += *w++;
+        b += a;
+    }
+    sums[1] = a;
+    sums[5] = b;
+}
+
 /* draw model under state, 1, or leave it out, 0 */
 static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_state *state)
 {
@@ -769,35 +817,26 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
     ps2_models_points += count_points;
     /* the model's ball in view space, as the walk finds it: within the
      * raster's reach of the frame on each side, its strips go as they are.
-     * the shape's hash goes by a lane for each word of a point and of its
-     * normal, side by side in the EE's two pipes where one chain waits on
-     * each step, each lane FNV-1a's multiply: lanes of models_mix's rotate
-     * alone lose a word to its like 32 points on, so a shape motion went
-     * unseen, and its batches, made of the shape before, stood */
+     * the shape's hash is of its points' and normals' sums (models_sum),
+     * which a shape motion moves: lanes of models_mix's rotate alone lost
+     * a word to its like 32 points on, so a shape motion went unseen, and
+     * its batches, made of the shape before, stood */
     {
         const uint32_t *bits = (const uint32_t *)points;
         const uint32_t *nbits = (const uint32_t *)model->normals;
-        uint32_t px = shape, py = shape, pz = shape, nx = shape, ny = shape, nz = shape;
         struct models_reach *reach_at =
             &models_reach_at[((uint32_t)(uintptr_t)model >> 2) * 2654435761U >> 22 & (MODELS_REACHES - 1)];
 
+        uint32_t sums[8] __attribute__((aligned(16))) = {0, 0, 0, 0, 0, 0, 0, 0};
+
+        models_sum(bits, 3 * count_points, sums);
         if (nbits) {
-            for (uint32_t i = 0; i < count_points; i++) {
-                px = (px ^ bits[3 * i]) * 16777619U;
-                py = (py ^ bits[3 * i + 1]) * 16777619U;
-                pz = (pz ^ bits[3 * i + 2]) * 16777619U;
-                nx = (nx ^ nbits[3 * i]) * 16777619U;
-                ny = (ny ^ nbits[3 * i + 1]) * 16777619U;
-                nz = (nz ^ nbits[3 * i + 2]) * 16777619U;
-            }
-        } else {
-            for (uint32_t i = 0; i < count_points; i++) {
-                px = (px ^ bits[3 * i]) * 16777619U;
-                py = (py ^ bits[3 * i + 1]) * 16777619U;
-                pz = (pz ^ bits[3 * i + 2]) * 16777619U;
-            }
+            models_sum(nbits, 3 * count_points, sums);
         }
-        shape = (((((px * 16777619U ^ py) * 16777619U ^ pz) * 16777619U ^ nx) * 16777619U ^ ny) * 16777619U) ^ nz;
+        for (int k = 0; k < 8; k++) {
+            shape = (shape ^ sums[k]) * 16777619U;
+        }
+        shape ^= nbits ? 1U : 0U;
         if (reach_at->model == model && reach_at->points == points && reach_at->count == count_points &&
             reach_at->shape == shape && reach_at->center[0] == c->x && reach_at->center[1] == c->y &&
             reach_at->center[2] == c->z) {
