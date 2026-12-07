@@ -190,19 +190,40 @@ went by the EE, and its corners on the EE fall from 6,630 to 892. Four of the
 ten run under 33 ms; Emerald Coast's first act and Windy Valley's are a ms or
 two over.
 
-### 2. A model's terms once, on VU1
+### 2. A model's terms once, on the EE
 
-Each batch takes a head of 17 qwords: the matrix, the screen, the light, the
-fog and the color's terms, the same for each batch of a model.
+Each batch takes a head of 18 qwords: the matrix, the screen, the light, the
+fog and the color's terms. The plan was to send a model's terms to VU1 once,
+and each batch's material alone; but Sky Deck's third act draws 1,226 draws a
+picture from 420 models, a batch or so a draw, and the sort moves the draws
+apart, so no part of VU1's memory holds a model's terms for its draws. The EE
+makes them once instead (done):
 
-- The model's terms go to a part of VU1's memory of their own, once a model,
-  and a batch's head holds its material's alone: the shade's scale and add,
-  the texture's scale and the GS's tag.
-- A cached batch's DMA chain is made once, as the cache keeps it: its head's
-  words, the REF of its corners and the MSCAL. A draw writes its tag and its
-  state's registers where they change.
-- **Passes** where the heads' and states' share of the EE (`apply`,
-  `model_head`, `begin_draw`, `room`, `draw_of`, `vu_batch_ref`) halves.
+- `model_make` makes the words of the place, the screen and the fog again
+  only where the place, the picture or the fog's density changed
+  (`place_serial`).
+- The shape's hash, each draw's test of a model's points for a motion that
+  moved them, sums qwords by the MMI's `PADDW` where FNV-1a multiplied each
+  word: 3% of Sky Deck's picture.
+- `sceKernelGetSystemTimeLow`, which the walk calls twice a model, divided 64
+  bits by libgcc's `__udivdi3`; it keeps microseconds and the cycles past
+  them.
+- The draws' sort compares one 64-bit key a record; `apply` and `room`
+  return inline where nothing changes; `view_id` tests the view the last
+  draw found first; `draw_of` keeps its last mip level; `models_ball` makes
+  its planes once a screen; a cached meshset no batch of which crosses a side
+  leaves its strips' marks alone; a deferred draw of the last's state joins
+  its record.
+- A meshset that changed three times went by the strips from then on; it
+  comes back to the cache once it stands still for 60 draws. Ice Cap 26.5 ms
+  to 25.1, Windy Valley 25.7 to 24.4.
+
+Together, from the VU1 rewrite's baseline: Sky Deck 40.4 ms to 37.5, Chaos 0
+31.6 to 30.6, Windy Valley 27.4 to 24.4, Ice Cap 27.5 to 24.9, Red Mountain
+27.2 to 25.2, Station Square 25.0 to 23.2, Emerald Coast 23.2 to 21.3. Sky
+Deck alone passes 33 ms: its floor (no model) is 17.7, its land 8.2 and its
+objects 13.5 (`skip 1`, `skip 2`), the objects' all the walk's and the
+raster's, a draw at a time, with no one part past 5% of the picture.
 
 ### 3. Every opaque meshset by the cache
 
