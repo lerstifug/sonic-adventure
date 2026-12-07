@@ -51,8 +51,28 @@ void sa_ftrv(const float m[16], const float v[4], float out[4])
 }
 
 /* the SH-4's FSRRA is its own approximation, which a divide by the FPU's
- * square root doesn't give */
+ * square root doesn't give. fast.c's takes five of the console's multiplies
+ * for it, some hundreds of the EE's instructions, where the game asks it
+ * again of the same words picture after picture: each normal positive
+ * word's answer stays in a slot by its hash, which only the same word
+ * reads. a zero, which no such word is, marks a slot empty */
+#define FSRRA_MEMO 1024
+
 float sa_fsrra(float a)
 {
+    static struct {
+        uint32_t in, out;
+    } memo[FSRRA_MEMO];
+    uint32_t bits = bits_of(a);
+
+    if ((bits & MAGNITUDE) - 0x00800000U < 0x7f000000U && !(bits & SIGN)) {
+        uint32_t at = (bits * 2654435761U) >> 22 & (FSRRA_MEMO - 1);
+
+        if (memo[at].in != bits) {
+            memo[at].out = bits_of(fast_fsrra(a));
+            memo[at].in = bits;
+        }
+        return float_of(memo[at].out);
+    }
     return fast_fsrra(a);
 }
