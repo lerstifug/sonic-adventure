@@ -41,7 +41,7 @@
  * corners gathered for VU1, and those lit on the EE */
 uint32_t ps2_models_drawn, ps2_models_points, ps2_models_boxes, ps2_models_corners, ps2_models_ee;
 /* and the meshsets whose batches the cache made */
-uint32_t ps2_models_built, ps2_models_cached_corners, ps2_models_volatile, ps2_models_new_uv;
+uint32_t ps2_models_built, ps2_models_cached_corners, ps2_models_volatile, ps2_models_new_uv, ps2_models_settled;
 /* the meshsets the cache left for the heap's room, the times it went whole
  * for it, the room at the last look, and the cache's bytes of corners */
 uint32_t ps2_models_short, ps2_models_emptied, ps2_models_room, ps2_models_kept;
@@ -336,10 +336,14 @@ struct models_kept {
     uint32_t count;
     /* the times it was made again for what changed; past MODELS_CHANGES it
      * changes each picture, as a welded character's points do, and goes by
-     * the strips' path */
-    uint32_t changes;
+     * the strips' path, till what it is made of stands still for
+     * MODELS_STILL draws in a row (still), as a shape a motion moved for a
+     * moment does. MODELS_REFUSED where models_build couldn't make it */
+    uint32_t changes, still;
 };
 #define MODELS_CHANGES 2
+#define MODELS_STILL 60
+#define MODELS_REFUSED UINT32_MAX
 /* the slots a meshset's address may take, from its hash on */
 #define MODELS_PROBE 4
 /* libc.h has no memalign: ps2sdk's newlib does */
@@ -615,12 +619,30 @@ static const struct models_kept *models_kept_for(const NJS_MODEL *model, const N
         }
     }
     if (k) {
+        int same = k->points == model->points && k->normals == model->normals && k->uv == set->vertuv &&
+                   k->meshes == set->meshes && k->shape == shape && k->cull == cull;
+
         if (k->changes > MODELS_CHANGES) {
-            ps2_models_volatile++;
-            return NULL;
+            /* back to the cache once it stood still a while */
+            if (k->changes == MODELS_REFUSED || !same || ++k->still < MODELS_STILL) {
+                if (!same && k->changes != MODELS_REFUSED) {
+                    k->points = model->points;
+                    k->normals = model->normals;
+                    k->uv = set->vertuv;
+                    k->meshes = set->meshes;
+                    k->shape = shape;
+                    k->cull = cull;
+                    k->still = 0;
+                }
+                ps2_models_volatile++;
+                return NULL;
+            }
+            k->changes = 0;
+            k->still = 0;
+            same = 0;
+            ps2_models_settled++;
         }
-        if (k->points == model->points && k->normals == model->normals && k->uv == set->vertuv &&
-            k->meshes == set->meshes && k->shape == shape && k->cull == cull) {
+        if (same) {
             uint32_t uv_hash = models_uv_hash(set, k->corners);
 
             if (k->uv_hash == uv_hash) {
@@ -662,7 +684,7 @@ static const struct models_kept *models_kept_for(const NJS_MODEL *model, const N
     k->cull = cull;
     if (!models_build(k, set, w, cull)) {
         models_empty(k);
-        k->changes = MODELS_CHANGES + 1;
+        k->changes = MODELS_REFUSED;
         return NULL;
     }
     k->uv_hash = models_uv_hash(set, k->corners);

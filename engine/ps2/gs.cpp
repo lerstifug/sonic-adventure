@@ -73,7 +73,7 @@ extern "C" uint32_t VU1Model_CodeEnd __attribute__((section(".vudata")));
 extern "C" uint32_t ps2_walk_load_us, ps2_walk_light_us;
 /* the model path's figures (engine/ps2/sa1/models.h) */
 extern "C" uint32_t ps2_models_drawn, ps2_models_points, ps2_models_boxes, ps2_models_corners, ps2_models_ee,
-    ps2_models_built, ps2_models_cached_corners, ps2_models_volatile, ps2_models_new_uv;
+    ps2_models_built, ps2_models_cached_corners, ps2_models_volatile, ps2_models_new_uv, ps2_models_settled;
 extern "C" uint32_t ps2_models_short, ps2_models_emptied, ps2_models_room, ps2_models_kept;
 extern "C" void ps2_models_heap_look(void);
 /* the heap's room (engine/ps2/heap.cpp) */
@@ -3436,10 +3436,11 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
                 static_cast<unsigned>(r.mirrors_short));
         fprintf(stderr,
                 "sa1: the draws' states: %u applied, %u of them as the last's or apart in K alone; %u draws "
-                "joined the last's record\n",
+                "joined the last's record; %u meshsets back in the cache from changing\n",
                 static_cast<unsigned>(r.applies / r.timed), static_cast<unsigned>(r.applies_kept / r.timed),
-                static_cast<unsigned>(r.draws_joined / r.timed));
+                static_cast<unsigned>(r.draws_joined / r.timed), static_cast<unsigned>(ps2_models_settled));
         r.applies = r.applies_kept = r.draws_joined = 0;
+        ps2_models_settled = 0;
         ps2_models_short = ps2_models_emptied = 0;
         r.mirrors_short = 0;
         r.taken_back = 0;
