@@ -302,6 +302,19 @@ void Sound::stream_block(Stream &s, int32_t *mix, uint32_t frames)
                 s.playing = false;
                 return;
             }
+            /* stream_take's sample within the decoded block, here, where
+             * the call was made for each frame; at a block's or the
+             * loop's or the file's end, the call */
+            uint32_t n = s.next, in = n - s.block_at;
+
+            if (s.block_at != ~0U && in < ADX_CODES && n < (s.loops ? s.loop_end : s.samples)) {
+                s.following[0] = s.block[0][in];
+                if (s.channels > 1) {
+                    s.following[1] = s.block[1][in];
+                }
+                s.next = n + 1;
+                continue;
+            }
             s.ending = !stream_take(s, s.following);
             if (s.ending) {
                 s.following[0] = s.current[0];

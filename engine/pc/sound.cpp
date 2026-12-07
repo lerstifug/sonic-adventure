@@ -1362,13 +1362,21 @@ bool Sound::stream_decode(Stream &s)
         }
         int32_t gain = static_cast<int32_t>(big16(from) & 0x1fff) + 1;
 
-        for (uint32_t i = 0; i < ADX_CODES; i++) {
-            int8_t byte = static_cast<int8_t>(from[2 + i / 2]);
-            int32_t code = i & 1 ? ADX_STEP[byte & 15] : byte >> 4;
-            int32_t x =
-                clamp16(gain * code + ((s.k0 * newer + s.k1 * older) >> 12));
+        int32_t k0 = s.k0, k1 = s.k1;
+        int16_t *to = s.block[ch];
 
-            s.block[ch][i] = static_cast<int16_t>(x);
+        /* a byte's two codes at a time, its high first */
+        for (uint32_t i = 0; i < ADX_CODES; i += 2) {
+            int8_t byte = static_cast<int8_t>(from[2 + i / 2]);
+            int32_t x =
+                clamp16(gain * (byte >> 4) + ((k0 * newer + k1 * older) >> 12));
+
+            to[i] = static_cast<int16_t>(x);
+            older = newer;
+            newer = x;
+            x = clamp16(gain * ADX_STEP[byte & 15] +
+                        ((k0 * newer + k1 * older) >> 12));
+            to[i + 1] = static_cast<int16_t>(x);
             older = newer;
             newer = x;
         }
