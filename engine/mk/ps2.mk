@@ -320,9 +320,11 @@ PS2_MATRIX_WRAPS := njRotateX njRotateY njRotateZ njRotateXYZ njTranslate njTran
 	njUnitVector njScalor njGetMatrix njPushMatrix njPopMatrix
 # The link wraps those, and the runtime's asinf and acosf, which the game's C
 # and the assembly ask of the same words picture after picture: each answer
-# kept by its word (engine/ps2/matrix.c)
+# kept by its word (engine/ps2/matrix.c). And ps2sdk's _fstat, whose getstat
+# the BIOS's FILEIO answers by a DMA that can run SIF0 off its tags: an
+# fstat by lseek (engine/ps2/files.c)
 PS2_WRAPS := malloc calloc realloc memalign pad_scan frame_wait njDrawTriangle3D njDrawPolygon2D njDrawLine3D njDrawTexture njDrawPolygon kmRender \
-	$(PS2_MATRIX_WRAPS) asinf acosf
+	$(PS2_MATRIX_WRAPS) asinf acosf _fstat
 # ps2sdk's linkfile calls the code's start _ftext, which gdfs.c's test of a
 # read into code knows by the GNU name
 PS2_LINK = $(PS2_CXX) -T$(PS2_SDK)/ee/startup/linkfile -L$(PS2_SDK)/ee/lib -Wl,-zmax-page-size=128 \
@@ -392,7 +394,10 @@ ps2: $(PS2)/game/sound/report.csv
 # environment, where an emulator on the host finds it: the program, its
 # programs and names go there after each build, and the textures' index and
 # pack where they changed. engine/tools/ps2wsl.sh builds so from a copy of
-# the tree on WSL's own filesystem, into the Windows tree's folder
+# the tree on WSL's own filesystem, into the Windows tree's folder. The
+# programs go whole, each build, as the program does: each is bound to the
+# program's addresses, where cp -u would weigh times that WSL's clock and
+# Windows' each wrote
 PS2_RUN ?= build/engine/ps2/game
 ifneq ($(abspath $(PS2)),$(abspath build/engine/ps2))
 ps2: $(PS2_RUN)/SONICADV.ELF $(PS2_RUN)/textures.pak $(PS2_RUN)/textures/report.csv \
@@ -413,7 +418,7 @@ $(PS2_RUN)/SONICADV.ELF: $(PS2)/game/SONICADV.ELF
 	@$(call status,copy,$(PS2_RUN))
 	$(Q)mkdir -p $(PS2_RUN)/programs
 	$(Q)cp $(PS2)/game/names.bin $(PS2_RUN)/names.bin
-	$(Q)cp -u $(PS2)/game/programs/*.BIN $(PS2_RUN)/programs/
+	$(Q)cp $(PS2)/game/programs/*.BIN $(PS2_RUN)/programs/
 	$(Q)cp $< $@
 $(PS2_RUN)/textures.pak: $(PS2)/game/textures.pak
 	@$(call status,copy,$@)
