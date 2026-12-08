@@ -299,12 +299,20 @@ def link(directory, placed, programs, words):
     # other programs'
     absolute = {name: BASE + address for name, address in main_final.items()}
     absolute.update({name: address for name, (_, address) in provided.items()})
+    # a name the program's link wraps binds a program's call to its wrap, as
+    # the link binds the program's own: a program's njDrawTexture went to
+    # Ninja's alone, past the records, and the story's recap drew no text
+    wrapped = set(re.findall(r'--wrap=(\w+)', ' '.join(str(word) for word in words)))
+
+    def bound_of(name):
+        wrap = f'__wrap_{name}'
+        return absolute[wrap] if name in wrapped and wrap in absolute else absolute[name]
 
     def second(program):
         lacking = sorted(needs[program] - set(absolute) - set(contracted.anchored.get(program, {})))
         if lacking:
             return program, f'nothing gives it {", ".join(lacking[:8])}', []
-        bound = {name: absolute[name] for name in needs[program] if name in absolute}
+        bound = {name: bound_of(name) for name in needs[program] if name in absolute}
         # an anchor of the contract's, which the program's own files load at
         for name, address in contracted.anchored.get(program, {}).items():
             bound[name] = BASE + console + console_offset(address)
