@@ -224,6 +224,9 @@ struct Texture {
     float su = 1.0F, sv = 1.0F; /* the image's share of the stored sides */
     uint8_t tw = 0, th = 0; /* the stored sides' log2 */
     bool cuts = false;
+    /* whether every texel is clear or solid, at every level and in its
+     * CLUT: no alpha between, as a 16-bit texture's (alphas_whole) */
+    bool whole = false;
     /* the copies mirrored in u, in v, and in both, made at their first use */
     Texture *mirrored[3] = {nullptr, nullptr, nullptr};
     /* its place in the GS's memory, in blocks, -1 where it lies there no
@@ -270,13 +273,16 @@ struct Draw {
      * 1, in 16ths: by its texels' density on the model (draw_of) */
     bool mip = false;
     int16_t k = 0;
+    /* a blend whose solid pixels write the depth, and the rest the color
+     * alone (solid_once) */
+    bool solid = false;
 
     bool same(const Draw &o) const
     {
         return texture == o.texture && decal == o.decal && alpha == o.alpha && clamp_u == o.clamp_u &&
                clamp_v == o.clamp_v && linear == o.linear && cut == o.cut && blend == o.blend && src == o.src &&
                dst == o.dst && depth == o.depth && depth_write == o.depth_write && offset == o.offset &&
-               fog == o.fog && mip == o.mip && k == o.k;
+               fog == o.fog && mip == o.mip && k == o.k && solid == o.solid;
     }
 
     /* the same, but for K, TEX1's alone */
@@ -285,7 +291,7 @@ struct Draw {
         return texture == o.texture && decal == o.decal && alpha == o.alpha && clamp_u == o.clamp_u &&
                clamp_v == o.clamp_v && linear == o.linear && cut == o.cut && blend == o.blend && src == o.src &&
                dst == o.dst && depth == o.depth && depth_write == o.depth_write && offset == o.offset &&
-               fog == o.fog && mip == o.mip;
+               fog == o.fog && mip == o.mip && solid == o.solid;
     }
 };
 
@@ -1272,13 +1278,14 @@ void apply_state(Held &r, const Draw &d)
     bool faint = d.blend && !d.cut && d.src == SA_BLEND_SRC_ALPHA &&
                  (d.dst == SA_BLEND_ONE || d.dst == SA_BLEND_INV_SRC_ALPHA);
 
-    test = d.cut     ? GS_SETREG_TEST(1, 6, 0x40, 0, 0, 0, 1, depth_test(d.depth))
+    test = d.solid   ? GS_SETREG_TEST(1, 6, 0x80, 1, 0, 0, 1, depth_test(d.depth))
+           : d.cut   ? GS_SETREG_TEST(1, 6, 0x40, 0, 0, 0, 1, depth_test(d.depth))
            : faint ? GS_SETREG_TEST(1, 5, FAINT, 0, 0, 0, 1, depth_test(d.depth))
                    : GS_SETREG_TEST(0, 6, 0x40, 0, 0, 0, 1, depth_test(d.depth));
     /* the dither stays off: the GS dithers only for a 16-bit screen, and
      * the screen is 32-bit (show_buffer) */
     dthe = 0;
-    zbuf = GS_SETREG_ZBUF(r.gs->ZBuffer / 8192, r.gs->PSMZ, d.depth_write && !d.blend ? 0 : 1);
+    zbuf = GS_SETREG_ZBUF(r.gs->ZBuffer / 8192, r.gs->PSMZ, d.depth_write && (!d.blend || d.solid) ? 0 : 1);
     if (mip && (!r.sent || miptbp1 != r.miptbp1 || miptbp2 != r.miptbp2)) {
         values[count] = miptbp1;
         names[count++] = GS_MIPTBP1_REG;
@@ -2003,6 +2010,27 @@ void send_vu(Held &r, const Draw &d, const Placed &placed, const psp_corner *cor
 void vu_batch_ref(Held &r, const Draw &d, const ps2_vu_shade *shade, const float *corners, uint32_t count,
                   bool offset_pass = false);
 
+/* whether a model's batch that blends draws its solid pixels' depth. the
+ * PowerVR sorts what blends by the pixel, so a model's solid pixels hide
+ * what lies behind them on the model itself, whatever its triangles'
+ * order, where the picture's sort takes a batch at one depth and a blend
+ * writes no depth: character select's shoes, whose soles came over the
+ * legs. where the batch's pixels are each clear or solid, its texture's
+ * texels so and its alpha the material's whole one (models.h's shade), a
+ * blend by the source's alpha draws a solid pixel (alpha 0x80) as an opaque
+ * draw does, its depth written, and the rest, clear, by the color alone.
+ * a filtered pixel at a texture's edge lies between, and draws as the
+ * blend's others; one too faint to show (draw_state's FAINT) draws too,
+ * where it was dropped. a batch with alpha between keeps the blend's
+ * draw: a first pass of its solid pixels for every such blend took a
+ * millisecond of most places */
+bool solid_once(const Draw &d, const ps2_vu_shade &shade)
+{
+    return d.blend && d.depth_write && d.src == SA_BLEND_SRC_ALPHA && d.dst == SA_BLEND_INV_SRC_ALPHA && !d.cut &&
+           (d.texture == nullptr || d.texture->whole) && !highlights(d) && shade.scale[3] == 0.0F &&
+           shade.add[3] >= 255.0F;
+}
+
 void draw_blends(Held &r)
 {
     std::vector<Blend> &b = r.blends;
@@ -2085,7 +2113,14 @@ void draw_blends(Held &r)
                 r.place_serial++;
                 placed = at.place;
             }
-            vu_batch_ref(r, d, &at.shade, at.corners, at.count);
+            if (solid_once(d, at.shade)) {
+                Draw solid = d;
+
+                solid.solid = true;
+                vu_batch_ref(r, solid, &at.shade, at.corners, at.count);
+            } else {
+                vu_batch_ref(r, d, &at.shade, at.corners, at.count);
+            }
             if (at.lit) {
                 /* its offset added over it untextured, as a kept strip's
                  * second pass adds it: each corner's palette entry's
@@ -2600,6 +2635,7 @@ Texture *mirrored(Held &r, Texture *t, int flip)
     made->tw = static_cast<uint8_t>(side_log2(w2));
     made->th = static_cast<uint8_t>(side_log2(h2));
     made->cuts = t->cuts;
+    made->whole = t->whole;
     size_texture(made);
     FlushCache(0);
     r.texture_bytes += w2 * h2 * bits / 8;
@@ -3189,8 +3225,50 @@ uint32_t add_picture(Held &r, const ps2::Lent &lent)
 }
 
 /* a texture made, by its number, 1 and up */
+/* whether t's texels are each clear or solid, by the GS's alpha (0x80
+ * solid): a 16-bit texture's are, and a 32-bit one's or a CLUT's are where
+ * no alpha lies between, at every level */
+bool alphas_whole(const Texture *t)
+{
+    if (t->clut != nullptr) {
+        const uint32_t *c = static_cast<const uint32_t *>(t->clut);
+
+        for (uint32_t i = 0; i < t->clut_colors; i++) {
+            uint32_t a = c[i] >> 24;
+
+            if (a != 0 && a < 0x80) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (t->gs.PSM == GS_PSM_CT16 || t->gs.PSM == GS_PSM_CT16S) {
+        return true;
+    }
+    if (t->gs.PSM != GS_PSM_CT32) {
+        return false;
+    }
+    for (uint32_t l = 0; l < t->levels; l++) {
+        const uint32_t *texel = static_cast<const uint32_t *>(t->level[l].mem);
+        uint32_t n = t->level[l].w * t->level[l].h;
+
+        if (texel == nullptr) {
+            return false;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t a = texel[i] >> 24;
+
+            if (a != 0 && a < 0x80) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 uint32_t keep_texture(Held &r, Texture *made)
 {
+    made->whole = alphas_whole(made);
     for (size_t i = 0; i < r.textures.size(); i++) {
         if (r.textures[i] == nullptr) {
             r.textures[i] = made;
