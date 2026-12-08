@@ -1687,6 +1687,11 @@ extern "C" void psp_texture_free(uint32_t texture)
     free_texture(held, texture);
 }
 
+extern "C" void psp_texture_free_later(uint32_t texture)
+{
+    psp_texture_free(texture);
+}
+
 /* a texture of texels the game made in memory, as a PVR's chunk holds them:
  * pixel and layout are the chunk's two bytes. 0 where the raster reads no
  * such format or has no memory */

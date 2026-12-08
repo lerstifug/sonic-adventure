@@ -461,6 +461,8 @@ struct Held {
     /* textures dropped while a deferred draw holds them: they go once the
      * draws are sent */
     std::vector<Texture *> doomed;
+    /* the textures psp_texture_free_later frees at the picture's end */
+    std::vector<uint32_t> freed_later;
     /* the texture room's ring: where the next texture goes */
     uint32_t ring_at = 0, ring_wraps = 0;
     uint32_t deferred_most = 0, flushed_early = 0;
@@ -3622,6 +3624,10 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
     }
     /* the model cache's look at the heap's room, once a picture */
     ps2_models_heap_look();
+    for (uint32_t texture : r.freed_later) {
+        free_texture(r, texture);
+    }
+    r.freed_later.clear();
     r.picture = false;
     r.pictures++;
     return true;
@@ -4449,11 +4455,67 @@ extern "C" void psp_texture_free(uint32_t texture)
     pc::free_texture(held, texture);
 }
 
+/* its number stays the texture's till the picture's end, where the
+ * picture's screen strips name it: a number freed at once was gone at the
+ * picture's end, and the recap's text drew nothing */
+extern "C" void psp_texture_free_later(uint32_t texture)
+{
+    held.freed_later.push_back(texture);
+}
+
+/* texels of ARGB1555 in rows, at power-of-two sides the GS takes, straight
+ * to its 16 bits: red and blue trade places, and the alpha's bit stays,
+ * the same texels pvr_decode's image and texels_of make. the story's recap
+ * draws its text in such a texture of 512 by 256, which the game makes
+ * again each picture: by the image, 66 ms each. 0 for any other */
+uint32_t texels_1555_rows(uint32_t pixel, uint32_t layout, uint32_t width, uint32_t height, const void *texels,
+                          uint32_t bytes)
+{
+    constexpr uint32_t ARGB1555 = 0, RECTANGLE = 0x09;
+
+    if (pixel != ARGB1555 || layout != RECTANGLE || width < 8 || height < 8 || width > ps2::SIDE_MOST ||
+        height > ps2::SIDE_MOST || (width & (width - 1)) != 0 || (height & (height - 1)) != 0 ||
+        bytes < width * height * 2 || !held.opened) {
+        return 0;
+    }
+    ps2::TexelsHead head;
+    uint32_t n = width * height;
+    uint16_t *out = static_cast<uint16_t *>(memalign(128, n * 2));
+    const uint16_t *in = static_cast<const uint16_t *>(texels);
+    uint32_t clear = 0;
+
+    if (out == nullptr) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t c = in[i];
+
+        clear |= ~c & 0x8000;
+        out[i] = static_cast<uint16_t>((c & 0x83e0) | (c >> 10 & 0x1f) | (c & 0x1f) << 10);
+    }
+    head.width = static_cast<uint16_t>(width);
+    head.height = static_cast<uint16_t>(height);
+    head.tw = static_cast<uint8_t>(ps2::side_log2(width));
+    head.th = static_cast<uint8_t>(ps2::side_log2(height));
+    head.psm = ps2::PSM_16;
+    head.cuts = clear != 0;
+    head.bytes = n * 2;
+    uint32_t added = pc::add_texels(held, head, out);
+
+    if (added == 0) {
+        free(out);
+    }
+    return added;
+}
+
 /* texels the game made in memory, as a PVR's chunk holds them: they become
  * a chunk, which the PC's reader decodes */
 extern "C" uint32_t psp_texture_texels(uint32_t pixel, uint32_t layout, uint32_t width, uint32_t height,
                                        const void *texels, uint32_t bytes)
 {
+    if (uint32_t made = texels_1555_rows(pixel, layout, width, height, texels, bytes)) {
+        return made;
+    }
     std::vector<uint8_t> chunk(16 + bytes);
     pc::Image image;
     std::string why;

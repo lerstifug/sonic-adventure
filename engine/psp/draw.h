@@ -106,6 +106,11 @@ float psp_draw_reach(void);
 uint32_t psp_texture_load(uint32_t global_index, const char *name,
                           uint32_t file);
 void psp_texture_free(uint32_t texture);
+/* free a texture at the open picture's end: a texture of the game's own
+ * texels, which the game releases and makes again between a picture's draws
+ * and its end, as the story's recap does its text each picture, which the
+ * picture's draws still name */
+void psp_texture_free_later(uint32_t texture);
 /* make the raster's texture of texels the game made in memory, as a PVR's
  * chunk holds them under its pixel format and layout. 0 where the raster
  * reads no such format or has no memory */

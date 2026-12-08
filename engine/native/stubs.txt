@@ -192,4 +192,5 @@ psp_draw_report                      engine       psp      the most a picture's 
 psp_sound_report                     engine       psp      how long the sound's render took, for the run's last words
 psp_texture_load                     engine       psp      the raster's texture of one of the disc's, read by the index of the disc's textures (engine/psp/textures.cpp)
 psp_texture_free                     engine       psp      that texture's end, as the game releases its record of texture memory
+psp_texture_free_later               engine       psp      the same at the open picture's end, for a texture of the game's own texels, which the picture's draws still name
 psp_texture_cuts                     engine       psp      whether that texture's texels are each clear or solid, which a material that blends it needs no order for

@@ -117,10 +117,15 @@ static void __attribute__((noinline)) walk_texture_make(uint32_t slot, uint32_t 
 
         ps2_walk_load_us += took;
         if (native_trace) {
+            const NJS_TEXINFO *info = attr & NJD_TEXATTR_TYPE_MEMORY ? named : NULL;
+
             fprintf(stderr,
-                    "sa1: the walk made texture %u of slot %u, global index %u, %s, in %u us, at vsync %lu\n",
+                    "sa1: the walk made texture %u of slot %u, global index %u, %s, type %x, %u by %u, in %u us, at vsync %lu\n",
                     (unsigned)made, (unsigned)slot, (unsigned)memory->globalIndex,
                     attr & NJD_TEXATTR_TYPE_MEMORY ? "from the game's texels" : "from the disc",
+                    info ? (unsigned)(info->texsurface.Type >> 16) : 0,
+                    info ? (unsigned)info->texsurface.nWidth : 0,
+                    info ? (unsigned)info->texsurface.nHeight : 0,
                     (unsigned)took, native_vsyncs);
         }
     }
@@ -172,8 +177,14 @@ static void walk_released(const NJS_TEXLIST *list)
         uint32_t slot = native_texture_slot(list->textures[i].texaddr);
 
         if (slot != 0 && slot < WALK_TEXTURES) {
+            /* the game's own texels, which it may make again before the
+             * picture's end, go at the end: the picture names them */
             if (walk_textures[slot].made != 0) {
-                psp_texture_free(walk_textures[slot].made);
+                if (list->textures[i].attr & NJD_TEXATTR_TYPE_MEMORY) {
+                    psp_texture_free_later(walk_textures[slot].made);
+                } else {
+                    psp_texture_free(walk_textures[slot].made);
+                }
             }
             walk_textures[slot].made = 0;
             walk_textures[slot].tried = 0;
