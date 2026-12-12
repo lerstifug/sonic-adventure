@@ -120,6 +120,7 @@ int ps2_usb_open(const char *program);
 void ps2_profile_write(const char *path);
 /* the profile's samples count from here on (profile.c) */
 void ps2_profile_count(void);
+extern unsigned long ps2_profile_from, ps2_profile_until;
 
 /* the FPU's FCR31 for the game, as the PSP's runner sets it. the EE always
  * rounds toward zero and flushes a denormal, as the SH-4's FPSCR has the
@@ -388,6 +389,14 @@ static int take_target(const char *name, const char *value)
     /* sample 1: the sampling profiler (profile.c) */
     if (!strcmp(name, "sample")) {
         sampling = atoi(value);
+        return 1;
+    }
+    if (!strcmp(name, "sample_from")) {
+        ps2_profile_from = strtoul(value, NULL, 10);
+        return 1;
+    }
+    if (!strcmp(name, "sample_until")) {
+        ps2_profile_until = strtoul(value, NULL, 10);
         return 1;
     }
     return 0;

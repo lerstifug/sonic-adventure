@@ -48,6 +48,9 @@ static uint32_t samples, outside;
  * stays out. ticks counts every sample, for the stall's watch */
 static volatile int counting;
 static uint32_t ticks;
+/* the settings' sample_from and sample_until: the vsyncs the samples count
+ * between, to see one stretch of a run */
+unsigned long ps2_profile_from, ps2_profile_until = ~0UL;
 static int handler_id = -1;
 
 /* the watch of a stall: the last samples' addresses, and a thread above the
@@ -115,7 +118,7 @@ static s32 sample(s32 cause, void *arg, void *addr)
     if (watch_sema >= 0 && ticks % 1000 == 0) {
         iSignalSema(watch_sema);
     }
-    if (!counting) {
+    if (!counting || native_vsyncs < ps2_profile_from || native_vsyncs >= ps2_profile_until) {
         goto counted;
     }
     samples++;
