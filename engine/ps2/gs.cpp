@@ -203,8 +203,12 @@ constexpr uint32_t SIDE_MOST = 1024;
 /* the longest side a texture mirrored past 1 has a mirrored copy made of */
 constexpr uint32_t MIRROR_MOST = 128;
 /* the heap's room, past a copy's, under which a texture repeats rather than
- * take a mirrored copy */
-constexpr uint32_t MIRROR_HEAP_KEEP = 1024U << 10;
+ * take a mirrored copy: the model cache's (models.h's MODELS_HEAP_KEEP), so
+ * a copy never takes the cache under MODELS_HEAP_SHORT. a mirror is how the
+ * picture looks, the cache only how fast it comes: at 1 MB, Sky Deck's 400
+ * KB of room left its stair rollers' texture repeated, the stripes of its
+ * far half where the near half's grey mirrors */
+constexpr uint32_t MIRROR_HEAP_KEEP = 320U << 10;
 /* the PowerVR's registers a picture's fog reads, by their places among the
  * PVR's (engine/sa1/records.c) */
 constexpr uint32_t FOG_COLOR = 0xb0;
