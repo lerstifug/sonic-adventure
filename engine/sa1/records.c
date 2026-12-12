@@ -3092,6 +3092,21 @@ void sa1_player_trace(void)
     }
 }
 
+/* the first player put at a spot, for a runner's script of keys that looks
+ * at a place no tape reaches (engine/native/pads.c) */
+void sa1_player_place(const float at[3])
+{
+    enum { PLACE = 8 + 12 + 12 };
+    struct task *player_get_task(Uint8 player) __attribute__((weak));
+    const struct task *task = player_get_task ? player_get_task(0) : NULL;
+
+    if (task && task->work) {
+        memcpy((char *)task->work + PLACE, at, 3 * sizeof *at);
+        fprintf(stderr, "sa1: at vsync %lu the player is put at %d %d %d\n", native_vsyncs, (int)at[0], (int)at[1],
+                (int)at[2]);
+    }
+}
+
 void sa1_names_report(void)
 {
     static const struct {

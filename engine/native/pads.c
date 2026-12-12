@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "native.h"
 
@@ -28,6 +29,8 @@ void native_pad_records(void *a, void *b)
 /* open the script of keys at path. each line holds a vsync in decimal and the
  * buttons held from it, Shinobi's PDD_DGT bits in hex. a line may go on
  * with the stick's x and y, from -128 to 127. both are 0 where it doesn't. a
+ * line "VSYNC place X Y Z" puts the first player there at that vsync, to
+ * look at a spot without a tape that reaches it (sa1_player_place). a
  * line of any other form ends the script, and its last pad stays held */
 void native_keys_open(const char *path)
 {
@@ -38,9 +41,13 @@ void native_keys_open(const char *path)
     native_scripted = 1;
 }
 
+void sa1_player_place(const float at[3]);
+
 static void next_keys(void)
 {
     static unsigned long at;
+    static unsigned long place_at;
+    static float place[3];
     static uint32_t held, next;
     static int x, y, next_x, next_y;
     uint32_t last = pad_record->on;
@@ -51,11 +58,27 @@ static void next_keys(void)
         x = next_x;
         y = next_y;
         next_x = next_y = 0;
-        if (!fgets(line, sizeof line, keys) ||
+        line[0] = 0;
+        while (keys && fgets(line, sizeof line, keys)) {
+            unsigned long when;
+            float to[3];
+
+            if (sscanf(line, "%lu place %f %f %f", &when, &to[0], &to[1], &to[2]) != 4) {
+                break;
+            }
+            place_at = when;
+            memcpy(place, to, sizeof place);
+            line[0] = 0;
+        }
+        if (!line[0] ||
             sscanf(line, "%lu %x %d %d", &at, &next, &next_x, &next_y) < 2) {
             fclose(keys);
             keys = NULL;
         }
+    }
+    if (place_at != 0 && native_vsyncs >= place_at) {
+        sa1_player_place(place);
+        place_at = 0;
     }
     pad_record->x1 = (int16_t)x;
     pad_record->y1 = (int16_t)y;
