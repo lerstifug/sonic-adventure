@@ -1655,6 +1655,23 @@ void inside(const Screen &s, const Corner &c, float out[5])
     out[4] = high + y;
 }
 
+/* how far inside each side a corner in the picture's pixels lies: the near
+ * plane's always, and REACH half-frames to each side of the picture's
+ * middle, as a view point's. the scene's lines reach their pixels by a
+ * view point's projection, so an end just past the near plane lies far
+ * out, where the GS's coordinates wrap */
+void inside_pixels(const Corner &c, float out[5])
+{
+    float x = c.x - WIDTH / 2, y = c.y - HEIGHT / 2;
+    float wide = REACH * (WIDTH / 2), high = REACH * (HEIGHT / 2);
+
+    out[0] = 1.0F;
+    out[1] = wide - x;
+    out[2] = wide + x;
+    out[3] = high - y;
+    out[4] = high + y;
+}
+
 Corner between(const Corner &a, const Corner &b, float t)
 {
     Corner m;
@@ -1856,12 +1873,16 @@ bool same_place(const Corner &a, const Corner &b)
 }
 
 /* the sides a corner lies outside, a bit each */
-uint32_t outside(const Screen &s, const Corner &c)
+uint32_t outside(const Screen &s, const Corner &c, bool screen = false)
 {
     float in[5];
     uint32_t mask = 0;
 
-    inside(s, c, in);
+    if (screen) {
+        inside_pixels(c, in);
+    } else {
+        inside(s, c, in);
+    }
     for (int side = 0; side < 5; side++) {
         mask |= (in[side] < 0 ? 1U : 0U) << side;
     }
@@ -1888,7 +1909,7 @@ void send_draw(Held &r, const Draw &d, const Screen &s, const Corner *corners, u
     masks.resize(count);
     kept.clear();
     for (uint32_t i = 0; i < count; i++) {
-        masks[i] = screen ? 0 : outside(s, corners[i]);
+        masks[i] = outside(s, corners[i], screen);
         /* a corner behind the eye isn't projected: its triangles are cut */
         if ((masks[i] & 1) == 0) {
             make_sent(r, d, s, corners[i], screen, pool[i]);
@@ -1926,8 +1947,13 @@ void send_draw(Held &r, const Draw &d, const Screen &s, const Corner *corners, u
                     const Corner &p = now[j], &q = now[(j + 1) % n];
                     float ip[5], iq[5];
 
-                    inside(s, p, ip);
-                    inside(s, q, iq);
+                    if (screen) {
+                        inside_pixels(p, ip);
+                        inside_pixels(q, iq);
+                    } else {
+                        inside(s, p, ip);
+                        inside(s, q, iq);
+                    }
                     if (ip[side] >= 0 && m < 9) {
                         next[m++] = p;
                     }
