@@ -10,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef SA_SMALL
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 /* minwindef.h's empty near and far would erase sa_engine.h's fields */
@@ -74,6 +78,32 @@ static int entry_nocase(const char *folder, const char *name, char *out,
     static int listed;
     int at;
 
+#ifdef SA_SMALL
+    /* the name as asked first, a file's or a folder's, whose open answers
+     * where a host's names are the disc's in any case (PCSX2's host:, FAT,
+     * the disc's own). a listing reads each name by the BIOS FILEIO's dread,
+     * which races sifman's DMA tags as its getstat does (engine/ps2/files.c):
+     * the first, the disc's top folder of hundreds, broke the IOP's answers
+     * once the heap's blocks lay elsewhere. so no listing: a name that
+     * doesn't open isn't there */
+    {
+        int wrote = snprintf(out, size, "%s/%s", folder, name);
+        int fd;
+        DIR *dir;
+
+        if (wrote >= 0 && (size_t)wrote < size) {
+            if ((fd = open(out, O_RDONLY)) >= 0) {
+                close(fd);
+                return 1;
+            }
+            if ((dir = opendir(out))) {
+                closedir(dir);
+                return 1;
+            }
+        }
+        return 0;
+    }
+#endif
     for (at = 0; at < listed; at++) {
         if (!strcmp(kept[at].folder, folder)) {
             break;
