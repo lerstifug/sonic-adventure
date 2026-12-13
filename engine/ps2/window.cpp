@@ -36,7 +36,7 @@ extern "C" void ps2_leave(void) __attribute__((noreturn));
 extern "C" int _fio_io_sema;
 /* the notes the SPU2's voices took (engine/ps2/sound_spu.h), and whether
  * the settings ask for the trace */
-extern "C" unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends;
+extern "C" unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends, ps2_spu_mixed, ps2_spu_cut;
 extern "C" int native_trace;
 
 namespace pc {
@@ -375,9 +375,9 @@ void play(void *arg)
             }
             fprintf(stderr,
                     "sa1: the SPU2's voices took %lu notes, %lu of them with a voice to the reverb, sending %lu%% "
-                    "on average; %u of core 0's and %u of core 1's sound\n",
+                    "on average; %u of core 0's and %u of core 1's sound; %lu notes to the mixer, %lu KB of samples let go\n",
                     ps2_spu_notes, ps2_spu_wet, ps2_spu_wet ? ps2_spu_sends / ps2_spu_wet : 0UL,
-                    static_cast<unsigned>(live[0]), static_cast<unsigned>(live[1]));
+                    static_cast<unsigned>(live[0]), static_cast<unsigned>(live[1]), ps2_spu_mixed, ps2_spu_cut / 1024);
         }
         /* the piece goes once audsrv's ring has room for it. each call to
          * the IOP is a short one, under the lock of ps2sdk's file calls,

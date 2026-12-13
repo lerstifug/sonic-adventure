@@ -20,8 +20,8 @@
 /* the notes the SPU2's voices took, which the window's log tells: all,
  * those with a voice to the reverb, and the sum of the sending notes'
  * sends, in hundredths */
-extern "C" unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends;
-unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends;
+extern "C" unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends, ps2_spu_mixed, ps2_spu_cut;
+unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends, ps2_spu_mixed, ps2_spu_cut;
 
 namespace pc {
 
@@ -93,12 +93,15 @@ void Sound::spu_forget(uint32_t from, uint32_t to)
 void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
 {
     spu_forget(address, address + bytes);
-    if (!programs || !ps2::spu_ready() || bytes < 0x30 || spu_region_count_ >= BANKS ||
-        memcmp(memory_ + address, "SMPB", 4) != 0) {
+    uint32_t held = bytes;
+    const uint8_t *bank = span(address, held);
+
+    if (!programs || !ps2::spu_ready() || bytes < 0x30 || held < bytes || spu_region_count_ >= BANKS ||
+        memcmp(bank, "SMPB", 4) != 0) {
         return;
     }
     uint32_t began = sceKernelGetSystemTimeLow();
-    uint32_t crc = ps2::vab_crc(memory_ + address, bytes);
+    uint32_t crc = ps2::vab_crc(bank, bytes);
     char path[40];
     ps2::VabHead head{};
 
@@ -135,6 +138,7 @@ void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
         return;
     }
     uint32_t first = spu_sample_count_;
+    uint32_t tables = bytes; /* where the bank's first sample starts */
 
     for (uint32_t i = 0; i < head.samples; i++) {
         ps2::VabSample v;
@@ -152,8 +156,11 @@ void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
         s.loop_start = v.loop_start;
         s.loop_end = v.loop_end;
         s.spu = place + v.offset;
+        tables = v.start < tables ? v.start : tables;
     }
-    for (uint32_t done = 0; done < need;) {
+    uint32_t done = 0;
+
+    while (done < need) {
         uint32_t n = need - done < SPU_PIECE ? need - done : SPU_PIECE;
 
         if (fread(spu_piece, 1, n, in) != n) {
@@ -163,6 +170,12 @@ void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
         done += n;
     }
     fclose(in);
+    /* the samples all on the SPU2, the bank keeps only its tables, where
+     * they all lie before its first sample (Sound::memory_) */
+    if (done == need && tables < bytes && programs_whole(bank, tables)) {
+        hold_only(address, tables);
+        ps2_spu_cut += bytes - tables;
+    }
     spu_regions_[spu_region_count_++] = SpuRegion{address, address + bytes, place, need};
     spu_bytes_ += need;
     spu_converted_ += head.samples;
@@ -242,11 +255,13 @@ void Sound::spu_note(Voice &v)
         }
     }
     if (!found) {
+        ps2_spu_mixed++;
         return;
     }
     int slot = spu_free();
 
     if (slot < 0) {
+        ps2_spu_mixed++;
         return;
     }
     ps2_spu_notes++;
@@ -357,8 +372,8 @@ void Sound::spu_reverb()
 {
     /* libsd's SD_EFFECT_MODE_STUDIO_1 to 3, and _HALL */
     static const uint32_t MODES[4] = {2, 3, 4, 5};
-    const uint8_t *fpb = memory_ + fx_programs_.address;
     uint32_t size = fx_programs_.bytes, mode = 0;
+    const uint8_t *fpb = span(fx_programs_.address, size);
     const uint8_t *table = size >= 20 && spu_program_ < read32(fpb + 12)
                                ? within(fpb, size, 0x10, spu_program_ + 1, 4)
                                : nullptr;
