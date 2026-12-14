@@ -106,7 +106,6 @@ void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
     ps2::VabHead head{};
 
     snprintf(path, sizeof path, "sound/%08x.vag", static_cast<unsigned>(crc));
-    fprintf(stderr, "sa1: a bank's VAG goes to the SPU2 from %s\n", path);
     FILE *in = fopen(path, "rb");
 
     if (in == nullptr || fread(&head, sizeof head, 1, in) != 1 || head.magic != ps2::VAB_MAGIC ||
