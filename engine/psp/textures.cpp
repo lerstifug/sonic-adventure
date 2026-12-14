@@ -2,6 +2,7 @@
  * the game's own records of texture memory, and names none to the client,
  * so it reads a texture here, by the index of the disc's the client's
  * Textures wrote at the first start */
+#include <cstdlib>
 #include <string>
 
 #include "disc.h"
@@ -34,6 +35,41 @@ constexpr size_t KEPT = (256 * 256 * 2) + 4096;
 std::vector<uint8_t> chunk;
 
 } // namespace
+
+/* the heap a PVM's textures leave free as the game loads them: a stage's
+ * load takes its own room after its textures, and the walk makes a texture
+ * no load made at its first draw */
+constexpr size_t ROOM_LEFT = 1024 * 1024;
+
+extern "C" uint32_t psp_texture_chunk(const void *pvrt)
+{
+    const uint8_t *bytes = static_cast<const uint8_t *>(pvrt);
+    uint32_t size = 8U + (bytes[4] | bytes[5] << 8 | bytes[6] << 16 |
+                          static_cast<uint32_t>(bytes[7]) << 24);
+    void *room = malloc(ROOM_LEFT + size * 2);
+    pc::Image image;
+    std::string why;
+    bool tried;
+
+    if (room == nullptr) {
+        return 0;
+    }
+    free(room);
+    if (chunk.capacity() < KEPT) {
+        chunk.reserve(KEPT);
+    }
+    chunk.assign(bytes, bytes + size);
+    uint32_t made = pc::psp_texture_add_pvr(chunk, tried);
+
+    if (made == 0 && !tried && pc::pvr_decode(chunk, 0, image, why)) {
+        made = pc::psp_texture_add(image);
+    }
+    if (chunk.capacity() > KEPT) {
+        std::vector<uint8_t>().swap(chunk);
+        chunk.reserve(KEPT);
+    }
+    return made;
+}
 
 extern "C" uint32_t psp_texture_load(uint32_t global_index, const char *name,
                                      uint32_t file)

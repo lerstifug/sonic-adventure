@@ -763,6 +763,8 @@ int32_t njLoadTexturePvmMemory(uint8_t *addr, struct texlist *texlist)
         texlist->textures[i].texaddr = texture_record(index, chunk, file);
         if (texture_slot(texlist->textures[i].texaddr) == 0) {
             result = -1;
+        } else if (sa1_texture_chunk) {
+            sa1_texture_chunk(texlist->textures[i].texaddr, chunk);
         }
         chunk = chunk_end(chunk);
         loaded++;

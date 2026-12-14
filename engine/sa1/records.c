@@ -1942,6 +1942,15 @@ static void parts_settle(int kept)
 #ifdef SA_SMALL
 static uint32_t walk_lost;
 #include "sa1/walk.h"
+#ifndef _EE
+/* native.h's: the PSP makes a PVM's texture as the game loads it */
+void sa1_texture_chunk(uint32_t texaddr, const void *pvrt)
+{
+    if (recording) {
+        walk_texture_chunk(texaddr, pvrt);
+    }
+}
+#endif
 #ifdef _EE
 /* the PS2's own model path, in the walk's place where the settings' models
  * 1 asks (engine/ps2/main.c) */

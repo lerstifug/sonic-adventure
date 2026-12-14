@@ -177,6 +177,8 @@ void native_vsync(void)
     if (native_pace) {
         native_pace();
     }
+    /* the live pad, once a vsync, as runner.c and the PS2's main.c read it */
+    native_pads_vsync();
     if (vsync_function) {
         vsync_function();
     }

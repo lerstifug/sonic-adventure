@@ -136,6 +136,34 @@ static void __attribute__((noinline)) walk_texture_make(uint32_t slot, uint32_t 
     }
 }
 
+#ifndef _EE
+/* a PVM's texture made as the game loads it, from pvrt, its PVRT chunk in
+ * the PVM's decoded bytes: a first draw would read the disc again, and
+ * decode a PRS's whole start to reach it, which costs a draw a frame or
+ * more. where the raster has no room, the texture waits for its first draw
+ * as before */
+static void walk_texture_chunk(uint32_t texaddr, const void *pvrt)
+{
+    uint32_t slot = native_texture_slot(texaddr);
+    uint32_t game, made;
+
+    if (slot == 0 || slot >= WALK_TEXTURES || walk_textures[slot].tried) {
+        return;
+    }
+    game = native_fpu_host();
+    made = psp_texture_chunk(pvrt);
+    native_fpu_game(game);
+    if (made > UINT16_MAX) {
+        psp_texture_free(made);
+        made = 0;
+    }
+    if (made != 0) {
+        walk_textures[slot].made = (uint16_t)made;
+        walk_textures[slot].tried = 1;
+    }
+}
+#endif
+
 /* the raster's texture of the record of texture memory at texaddr, made at
  * its first draw: from the disc, by the record's index, named's name and
  * its file, or under NJD_TEXATTR_TYPE_MEMORY from the texels named's

@@ -45,3 +45,39 @@ int __wrap__fstat(int fd, struct stat *st)
     st->st_size = end;
     return 0;
 }
+
+/* the count of files open, the IOP's handles the EE holds, which the trace
+ * gives at each of the game's opens (engine/native/gdfs.c): a handle a
+ * reader never closes shows as a count that climbs. the link wraps _open
+ * and _close (engine/mk/ps2.mk) */
+#include <stdarg.h>
+
+int ps2_files_open;
+int __real__open(const char *name, int flags, ...);
+int __wrap__open(const char *name, int flags, ...);
+int __real__close(int fd);
+int __wrap__close(int fd);
+
+int __wrap__open(const char *name, int flags, ...)
+{
+    va_list args;
+    int mode, fd;
+
+    va_start(args, flags);
+    mode = va_arg(args, int);
+    va_end(args);
+    if ((fd = __real__open(name, flags, mode)) >= 0) {
+        ps2_files_open++;
+    }
+    return fd;
+}
+
+int __wrap__close(int fd)
+{
+    int result = __real__close(fd);
+
+    if (result == 0) {
+        ps2_files_open--;
+    }
+    return result;
+}

@@ -481,6 +481,13 @@ struct gdfs *gdFsOpen(const char *name, void *dirrec)
         fprintf(stderr, "sa1: no file %s on the disc\n", name);
         return NULL;
     }
+#if defined(SA_SMALL) && defined(_EE)
+    if (native_trace) {
+        extern int ps2_files_open;
+
+        fprintf(stderr, "sa1: %d files open\n", ps2_files_open);
+    }
+#endif
     if (fseek(file, 0, SEEK_END) != 0 || (size = ftell(file)) < 0) {
         why = strerror(errno);
     } else if (size > INT32_MAX) {

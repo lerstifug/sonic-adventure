@@ -110,6 +110,11 @@ float psp_draw_reach(void);
 uint32_t psp_texture_load(uint32_t global_index, const char *name,
                           uint32_t file);
 void psp_texture_free(uint32_t texture);
+/* make the raster's texture of a PVRT chunk in memory, as a PVM the game
+ * loads holds it. it returns 0 where the raster can't, or where the heap
+ * would keep less than the game's room for what it loads next: that
+ * texture is then made at its first draw (engine/psp/textures.cpp) */
+uint32_t psp_texture_chunk(const void *pvrt);
 /* free a texture at the open picture's end: a texture of the game's own
  * texels, which the game releases and makes again between a picture's draws
  * and its end, as the story's recap does its text each picture, which the

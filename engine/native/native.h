@@ -223,6 +223,13 @@ uint32_t native_texture_held(uint32_t index);
 void sa1_textures_loaded(const void *texlist, uint32_t count,
                          const char *const *names);
 void sa1_textures_released(const void *texlist);
+/* a PVM's texture as the game loads it: its record, texaddr, and its PVRT
+ * chunk, which lies in the PVM's decoded bytes for the load's length alone.
+ * the PSP makes the raster's texture of it then, while it has the room, so
+ * no draw waits on the disc for it. weak: a link without the adapter has
+ * none */
+void sa1_texture_chunk(uint32_t texaddr, const void *pvrt)
+    __attribute__((weak));
 /* the most each of the adapter's tables held, to stderr */
 void sa1_names_report(void);
 /* the task callback the game runs now, and whether it is a draw's and no
