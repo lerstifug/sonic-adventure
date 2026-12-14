@@ -17,7 +17,8 @@
 extern "C" {
 #endif
 
-/* a strip's corner: its texture's place in 255ths, its color as RGBA in
+/* a strip's corner: its texture's place in 255ths (on the PSP unsigned,
+ * 128 sides on: sa1/walk.h's walk_corner_uv), its color as RGBA in
  * memory, and its point in the space psp_draw_place's matrix carries to the
  * view's */
 struct psp_corner {

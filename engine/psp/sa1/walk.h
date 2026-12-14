@@ -198,6 +198,23 @@ static inline uint32_t walk_rgba(uint32_t argb)
     return (argb & 0xff00ff00U) | (argb >> 16 & 0xff) | (argb & 0xff) << 16;
 }
 
+/* a corner's u or v as the raster reads it, from the game's 255ths. the
+ * PSP's engine reads a corner's 16-bit u and v unsigned, 0 to 65535, where
+ * the game's run from -32768: there a negative u lay 257 sides of the
+ * texture from a positive one, and a triangle across 0 drew the texture
+ * hundreds of times over. so the PSP's corner holds the u 128 sides on,
+ * and the raster's texture offset takes them back off. the PS2's
+ * raster reads it signed */
+static inline int16_t walk_corner_uv(int value)
+{
+#ifdef _EE
+    return (int16_t)value;
+#else
+    value += 128 * 255;
+    return (int16_t)(uint16_t)(value < 0 ? 0 : value);
+#endif
+}
+
 /* a corner's u or v from a number of 1 for the texture's side */
 static inline int16_t walk_uv(float value)
 {
@@ -336,8 +353,8 @@ static inline void walk_corner(const struct walk_set *w, struct psp_corner *out,
         i = 0;
     }
     p = &w->model->points[i];
-    out->u = w->by_normal ? w->env[i][0] : w->uv ? w->uv[corner].tex.u : 0;
-    out->v = w->by_normal ? w->env[i][1] : w->uv ? w->uv[corner].tex.v : 0;
+    out->u = walk_corner_uv(w->by_normal ? w->env[i][0] : w->uv ? w->uv[corner].tex.u : 0);
+    out->v = walk_corner_uv(w->by_normal ? w->env[i][1] : w->uv ? w->uv[corner].tex.v : 0);
     if (w->mode == SA_SHADE_PALETTE) {
         color = w->same ? w->one
                         : ((w->colors[i] | w->whiten) & w->keep) | w->alpha;
