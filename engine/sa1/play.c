@@ -116,8 +116,15 @@ static sa_pc_options options = {.flags = SA_PC_WINDOW | SA_PC_SOUND,
                                 .title = "Sonic Adventure"};
 static const char *build_root = NATIVE_BUILD_IMAGES;
 static int paced = 1;
-/* fast: the settings' fps, 1 for 60, 0 for 30, -1 where they don't say */
-static int wide, fast = -1;
+/* wide: the settings' aspect, 1 for 16:9. the PSP's screen is 16:9, so
+ * there the game starts at 16:9 unless the settings say 4:3. fast: the
+ * settings' fps, 1 for 60, 0 for 30, -1 where they don't say */
+#ifdef __psp__
+static int wide = 1;
+#else
+static int wide;
+#endif
+static int fast = -1;
 static const char *pictures_dir;
 static FILE *video, *times, *audio;
 /* the frames of sound the audio file holds, and the time their render took */

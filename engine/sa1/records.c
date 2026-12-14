@@ -1316,7 +1316,7 @@ static void begin_picture(void)
     names_held = 0;
     view_count = 0;
 #ifdef SA_SMALL
-    walk_open = psp_picture_open();
+    walk_open = psp_picture_open(port_draw_aspect != 1.0F);
 #endif
 }
 

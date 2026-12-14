@@ -3762,7 +3762,8 @@ bool Raster::read(uint32_t, void *)
 
 using pc::held;
 
-extern "C" int psp_picture_open(void)
+/* the PS2 draws 4:3 alone, so wide goes unread */
+extern "C" int psp_picture_open(int)
 {
     if (!held.opened) {
         return 0;

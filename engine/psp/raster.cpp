@@ -1377,13 +1377,14 @@ bool Raster::read(uint32_t, void *)
 }
 
 /* draw.h's calls, for the PSP's model walk */
-extern "C" int psp_picture_open(void)
+extern "C" int psp_picture_open(int wide)
 {
     Held &r = held;
 
     if (!r.opened) {
         return 0;
     }
+    r.wide = wide != 0;
     open_list(r);
     return 1;
 }

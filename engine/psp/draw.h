@@ -58,9 +58,12 @@ struct psp_state {
 };
 
 /* open a picture's commands, over a screen cleared. commands left open by a
- * picture the game gave no records for end undrawn. it returns 0 where no
+ * picture the game gave no records for end undrawn. wide is nonzero where
+ * the game draws the picture at 16:9, whose place then takes the screen's
+ * whole width, else 4:3's middle. the backend's sa_present_begin, which
+ * hands a host's raster the aspect, never runs here. it returns 0 where no
  * raster is open */
-int psp_picture_open(void);
+int psp_picture_open(int wide);
 /* the screen the strips after it project onto: a view's point shows at
  * center + focal * (x, y) / z, in the picture's own 640 by 480 */
 void psp_draw_screen(float focal_x, float focal_y, float center_x,
