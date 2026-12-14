@@ -232,8 +232,21 @@ static void ribbon_bead_step(struct task *task)
     }
     {
         Float offset = bead->swell * bead->sway;
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+        /* one FSCA gives the sine and the cosine that njSin and njCos each
+         * run one for, with their bits */
+        shz_sincos_t turn = zam_fsca(bead->ang);
+        Float sine = turn.sin;
+        Float cosine = turn.cos;
+#else
         Float sine = njSin(bead->ang);
         Float cosine = njCos(bead->ang);
+#endif
+#else
+        Float sine = njSin(bead->ang);
+        Float cosine = njCos(bead->ang);
+#endif
         Float scale;
 
         pos.x += offset * sine;
@@ -259,6 +272,9 @@ void ribbon_update(void)
     int index;
     struct task *task;
     struct ribbon_bead *bead;
+#if REGION > REGION_JAPAN
+    Angle ang;
+#endif
 
     ribbon_update_ang += NJM_DEG_ANG(1);
     count = ABS((int)((ribbon_rate + ribbon_extra_rate) * rand() *
@@ -284,9 +300,15 @@ void ribbon_update(void)
         pose_get_matrix(ribbon_nodes[i].node, &ribbon_node_matrix);
         njMultiMatrix(NULL, &ribbon_node_matrix);
         njTranslateV(NULL, &ribbon_nodes[i].pos);
+#if REGION <= REGION_JAPAN
         TURN(njRotateX, ribbon_nodes[i].ang.x);
         TURN(njRotateY, ribbon_nodes[i].ang.y);
         TURN(njRotateZ, ribbon_nodes[i].ang.z);
+#else
+        TURN_VIA(njRotateX, ribbon_nodes[i].ang.x, ang);
+        TURN_VIA(njRotateY, ribbon_nodes[i].ang.y, ang);
+        TURN_VIA(njRotateZ, ribbon_nodes[i].ang.z, ang);
+#endif
         njGetMatrix(&ribbon_matrices[i]);
         njPopMatrix(1);
     }
@@ -322,15 +344,24 @@ void ribbon_spawn(void)
 void ribbon_place_nodes(void)
 {
     int i;
+#if REGION > REGION_JAPAN
+    Angle ang;
+#endif
 
     for (i = 0; i < ribbon_node_count; i++) {
         njPushMatrix(NULL);
         pose_get_matrix(ribbon_nodes[i].node, &ribbon_node_matrix);
         njMultiMatrix(NULL, &ribbon_node_matrix);
         njTranslateV(NULL, &ribbon_nodes[i].pos);
+#if REGION <= REGION_JAPAN
         TURN(njRotateX, ribbon_nodes[i].ang.x);
         TURN(njRotateY, ribbon_nodes[i].ang.y);
         TURN(njRotateZ, ribbon_nodes[i].ang.z);
+#else
+        TURN_VIA(njRotateX, ribbon_nodes[i].ang.x, ang);
+        TURN_VIA(njRotateY, ribbon_nodes[i].ang.y, ang);
+        TURN_VIA(njRotateZ, ribbon_nodes[i].ang.z, ang);
+#endif
         njGetMatrix(&ribbon_matrices[i]);
         njPopMatrix(1);
     }

@@ -63,7 +63,7 @@ endif
 # How the slice compiles the game: as psp.mk does. The EE's GCC defines mips,
 # a name of the adapter's, and gives small data a register the game's C
 # can't keep in reach, so -G0 puts none there
-PS2_CFLAGS = -std=gnu89 -ffreestanding -nostdinc -isystem $(PS2_GCC_INCLUDE) -DNONMATCHING -DSA_SMALL \
+PS2_CFLAGS = -std=gnu89 -ffreestanding -nostdinc -isystem $(PS2_GCC_INCLUDE) -DNONMATCHING $(REGION_CPP) -DSA_SMALL \
 	-include engine/ps2/prelude.h $(PS2_OPT) -G0 -Umips -fcommon -fno-strict-aliasing -fno-delete-null-pointer-checks \
 	-fwrapv -ffp-contract=off -fno-builtin -fms-extensions -frounding-math -ffunction-sections $(PS2_SECTIONS) -w
 $(PS2)/obj/events/%.o: PS2_OPT := -Os
@@ -98,7 +98,7 @@ $(PS2)/obj/sdk/ninja/kmglobal_kamui_lib.o: private PS2_DEFS := -DkmSetBackGround
 $(PS2)/obj/sdk/ninja/njDrawPolygon2D.o $(PS2)/obj/sdk/ninja/njDrawLine2D.o \
 $(PS2)/obj/sdk/ninja/njDrawLine3D.o $(PS2)/obj/sdk/ninja/njModelE.o: private PS2_DEFS := -UNONMATCHING
 $(foreach s,$(NATIVE_DOUBLE_FLOAT),$(eval $(PS2)/obj/$s.o: private SDK += -double=float))
-PS2_PASSES := engine/ps2/prelude.h engine/psp/psp.h $(NATIVE_PRELUDE) config/compilers.mk $(FLOATS) \
+PS2_PASSES := engine/ps2/prelude.h engine/psp/psp.h $(NATIVE_PRELUDE) $(COMPILERS_MK) $(FLOATS) \
 	engine/tools/marks.py $(PS2_NEEDS)
 $(NATIVE_GAME_C:%.c=$(PS2)/obj/%.o): $(PS2)/obj/%.o: $(PS2_TREE)/%.c $(PS2_PASSES)
 	@$(call status,ps2,$*.c)
@@ -176,7 +176,7 @@ $(PS2)/obj/engine/ps2/%.o: engine/ps2/%.c $(PS2_NEEDS)
 # The adapter, as psp.mk compiles it: the C library's strupr under another
 # name (engine/psp/libc.h), and floats in the records' doubles' place
 # (engine/psp/single.h)
-PS2_SA1_CFLAGS := $(PS2_HOST_CFLAGS) -fms-extensions -DNONMATCHING -include engine/psp/libc.h \
+PS2_SA1_CFLAGS := $(PS2_HOST_CFLAGS) -fms-extensions -DNONMATCHING $(REGION_CPP) -include engine/psp/libc.h \
 	-include engine/ps2/prelude.h -idirafter sdk/include -Isdk -Isrc -I$(dir $(PL_MPEG)) -DNATIVE_BUILD_IMAGES='"."'
 $(PS2)/obj/engine/sa1/%.o: engine/sa1/%.c $(PS2_NEEDS)
 	@$(call status,ps2,$<)
@@ -185,7 +185,7 @@ $(PS2)/obj/engine/sa1/%.o: engine/sa1/%.c $(PS2_NEEDS)
 $(PS2)/obj/engine/sa1/records.o: PS2_SINGLE := -include engine/psp/single.h -fsingle-precision-constant
 $(PS2)/obj/engine/sa1/movie.o: $(PL_MPEG_FETCHED)
 # The build's disc, as native.mk's table of it
-$(PS2)/disc.c: SHA256SUMS $(PS2_NEEDS)
+$(PS2)/disc.c: $(CONFIG)/SHA256SUMS $(PS2_NEEDS)
 	@$(call status,sums,$@)
 	$(Q)mkdir -p $(@D)
 	$(Q)awk 'BEGIN { print "#include \"native.h\"\nconst struct native_disc_sum native_disc_sums[] = {" } \
@@ -231,7 +231,7 @@ $(PS2_VU_OBJ): $(PS2)/obj/%.vu.o: %.vsm
 # names something else reads, by programs.py's rules
 PS2_BIN := $(PS2DEV)/ee/bin/mips64r5900el-ps2-elf-
 ps2_program_obj = $(filter $(addprefix $(PS2)/obj/,$(patsubst %.c,%.o,$(filter-out src/%,$(filter %.c,$(shell \
-	awk '!/^#/ && NF { print $$1 }' config/$1/splits.txt))))) $(PS2)/obj/gen/$1/%,$(PS2_OBJ))
+	awk '!/^#/ && NF { print $$1 }' $(CONFIG)/$1/splits.txt))))) $(PS2)/obj/gen/$1/%,$(PS2_OBJ))
 PS2_PROGRAM_OBJ := $(foreach s,$(NATIVE_PROGRAMS),$(call ps2_program_obj,$s))
 PS2_REST_OBJ := $(filter-out $(PS2_PROGRAM_OBJ),$(PS2_OBJ))
 PS2_MEMORY := $(MEMORY_TOOLS) $(if $(PS2_GOALS),$(call from_tools,__import__("memory").SOURCES))
@@ -240,7 +240,7 @@ $(NATIVE_PROGRAMS:%=$(PS2)/program-%.r): $(PS2)/program-%.r: $(PS2_OBJ) $(PS2_LI
 		$(PS2_NEEDS)
 	@$(call status,link,$@)
 	$(Q)PS2DEV=$(PS2DEV) python3 engine/tools/ps2link.py partial $@ $* $(call ps2_program_obj,$*)
-$(PS2)/programs.c: engine/tools/programs.py config/imports.txt config/1st_read/imports.txt $(PS2_MEMORY) \
+$(PS2)/programs.c: engine/tools/programs.py config/imports.txt $(CONFIG)/1st_read/imports.txt $(PS2_MEMORY) \
 		$(PS2_REST_OBJ) $(NATIVE_PROGRAMS:%=$(PS2)/program-%.r) $(PS2_NEEDS)
 	@$(call status,programs,$@)
 	$(Q)NM=$(PS2_BIN)nm python3 engine/tools/programs.py $(PS2) $(NATIVE_PROGRAMS) -- $(PS2_REST_OBJ)
@@ -303,7 +303,7 @@ PS2_MAIN_OBJ :=$(PS2_REST_OBJ) $(PS2_CXX_OBJ) $(PS2)/obj/engine/sa1/play.o $(PS2
 PS2_STUBBED := $(PS2_REST_OBJ)
 -include $(PS2)/obj/engine/sa1/play.d
 $(PS2)/stubs.c: $(PS2_STUBBED) $(NATIVE_PROGRAMS:%=$(PS2)/program-%.o) engine/tools/stubs.py \
-		engine/native/stubs.txt $(PS2_MEMORY) config/1st_read/symbols.txt config/1st_read/imports.txt $(PS2_NEEDS)
+		engine/native/stubs.txt $(PS2_MEMORY) $(CONFIG)/1st_read/symbols.txt $(CONFIG)/1st_read/imports.txt $(PS2_NEEDS)
 	@$(call status,stubs,$@)
 	$(Q)NM=$(PS2_BIN)nm READELF=$(PS2_BIN)readelf python3 engine/tools/stubs.py $@ $(PS2_STUBBED) \
 		$(NATIVE_PROGRAMS:%=$(PS2)/program-%.o) --aliases $(PS2)/aliases.txt --host ps2 --placed $(PS2)/placed.txt \
@@ -353,7 +353,7 @@ $(PS2)/textures_pack: $(PS2_PACK_SOURCES) engine/pc/pvr.h engine/pc/disc.h engin
 	@$(call status,c++,$@)
 	$(Q)mkdir -p $(@D)
 	$(Q)$(CXX) $(PS2_PACK_FLAGS) -o $@ $(PS2_PACK_SOURCES)
-$(PS2)/game/textures.pak: $(PS2)/textures_pack SHA256SUMS
+$(PS2)/game/textures.pak: $(PS2)/textures_pack $(CONFIG)/SHA256SUMS
 	@$(call status,pack,$@)
 	$(Q)mkdir -p $(@D)
 	$(Q)$< $(abspath orig) $(abspath $(@D))
@@ -370,7 +370,7 @@ $(PS2)/textures_tm2: $(PS2_TM2_SOURCES) engine/pc/pvr.h engine/pc/disc.h engine/
 	@$(call status,c++,$@)
 	$(Q)mkdir -p $(@D)
 	$(Q)$(CXX) $(PS2_PACK_FLAGS) -o $@ $(PS2_TM2_SOURCES)
-$(PS2)/game/textures/report.csv: $(PS2)/textures_tm2 SHA256SUMS
+$(PS2)/game/textures/report.csv: $(PS2)/textures_tm2 $(CONFIG)/SHA256SUMS
 	@$(call status,tm2,$(@D))
 	$(Q)$< $(abspath orig) $(abspath $(PS2)/game)
 # and the list of those that stay in memory (engine/ps2/resident.txt)
@@ -385,7 +385,7 @@ $(PS2)/sounds_vag: engine/tools/sounds_vag.cpp engine/ps2/vab.h engine/ps2/vag.h
 	@$(call status,c++,$@)
 	$(Q)mkdir -p $(@D)
 	$(Q)$(CXX) $(PS2_PACK_FLAGS) -o $@ $<
-$(PS2)/game/sound/report.csv: $(PS2)/sounds_vag SHA256SUMS
+$(PS2)/game/sound/report.csv: $(PS2)/sounds_vag $(CONFIG)/SHA256SUMS
 	@$(call status,vag,$(@D))
 	$(Q)$< $(abspath orig) $(abspath $(PS2)/game)
 ps2: $(PS2)/game/sound/report.csv

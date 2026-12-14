@@ -521,6 +521,10 @@ static void cannon_b_run(struct task *task)
         }
         break;
     }
+#if REGION > REGION_JAPAN
+    case CANNON_B_OPEN:
+        break;
+#endif
     case CANNON_B_AIMING: {
         Sint16 *at_yaw;
         Sint16 *at_pitch;
@@ -609,11 +613,13 @@ static void cannon_b_run(struct task *task)
         }
         break;
     }
+#if REGION <= REGION_JAPAN
     /* @hack spelling: CANNON_B_OPEN's case last, which keeps the closed case's
      * target in R1 (0x0c91178e); first, R2 takes it and 2 of 485 words
      * differ */
     case CANNON_B_OPEN:
         break;
+#endif
     }
     /* @hack spelling: the pull negated and added, FNEG and FADD at 0x0c911b00
      * and 0x0c911b02; with -=, SHC subtracts, the function ends 2 bytes early
@@ -643,6 +649,18 @@ static void cannon_b_draw(struct task *task)
     if (placement_try_leave(task) && frame_step) {
         return;
     }
+#ifdef NONMATCHING
+    /* the draw reads the barrel's yaw and pitch from the launcher's record,
+     * and the run turns the barrel after the draw. a split frame is a frame
+     * of play shown as two pictures. its second follows the frame's last
+     * step and draws the launcher by this callback, so it would show the
+     * aim the next first picture shows. present_read names the two angles,
+     * so that the second picture draws the barrel as the last step's draw
+     * would have. it names no recoil, which no draw reads and each step
+     * changes */
+    present_read(task, work->barrel,
+                 sizeof(work->barrel->yaw) + sizeof(work->barrel->pitch));
+#endif
     if (!draw_in_view(work->pos.x, work->pos.y, work->pos.z, CANNON_B_VIEW)) {
         return;
     }

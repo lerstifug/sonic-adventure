@@ -48,10 +48,11 @@ from cdata import (EXTENT, INTEGERS, EmitError, Emitted, Items, Writer, converts
 from config import IMPORTS, configs, imports
 from csource import included, matches, uncommented
 from data import DECLARATION, GEN_SECTIONS, definitions, qualify
-from images import CONFIG, FIRST, FIRST_BASE, FIRST_END, images
+from images import FIRST, FIRST_BASE, FIRST_END, home, images
 from items import GENERIC, KINDS, MDATA_KIND, RAM, SAME, SINGLE, Image, Item, ReadError, Struct
 from layout import LayoutError, Scalar, Types, spelled
 from memory import VIEW_BIT
+from regions import viewed
 from stages import STAGE_HEADER, STAGE_LOADER, stages
 from tables import named
 from tool import content, fail, publish
@@ -92,9 +93,9 @@ class Config(data.Config):
 
     def __init__(self, name):
         super().__init__(name)
-        if self.path == FIRST:
+        if self.name == FIRST:
             self.names = {}
-            for address, symbol in named(FIRST / 'symbols.txt'):
+            for address, symbol in named(home(FIRST) / 'symbols.txt'):
                 self.names.setdefault(address, symbol)
 
     def image(self, path):
@@ -121,7 +122,7 @@ def keyed(image):
     - only another image's import holds a pointer, or more than one of
       the stage's do, naming the row;
     - the rows run past the image before a row keyed PATH_LIST_END."""
-    row = next((address for address, name in named(FIRST / 'symbols.txt') if name == PATH_LISTS), None)
+    row = next((address for address, name in named(home(FIRST) / 'symbols.txt') if name == PATH_LISTS), None)
     if row is None:
         return {}
     taken, loads, found = {}, stages(), {}
@@ -229,7 +230,7 @@ class Content(Writer):
                                                      "doesn't name")
             return f'({pointee} *)0x{value:08x}'
         name, offset = self.keys.get(address), 0
-        beside = name is None and self.provided.config.path == FIRST and not self.provided.holds(FIRST.name, value) \
+        beside = name is None and self.provided.config.name == FIRST and not self.provided.holds(FIRST, value) \
             and self.provided.beside(value)
         if beside:
             # the images beside 1ST_READ.BIN share their addresses, so the
@@ -315,10 +316,10 @@ class Content(Writer):
         a char array, a blob as an array of its halves or bytes, and any other
         item as Writer writes it. Raises EmitError for a word in RAM, through
         any view, in a blob, in an array of pointers or mixed words whose row
-        doesn't vouch for it, or across blobs: nothing says whether it is a
-        pointer. In an array whose row vouches for it, it raises EmitError for
-        a word in RAM through a view the content doesn't name, as ref() does
-        for a pointer."""
+        doesn't vouch for it, or across blobs and the fill between them:
+        nothing says whether it is a pointer. In an array whose row vouches
+        for it, it raises EmitError for a word in RAM through a view the
+        content doesn't name, as ref() does for a pointer."""
         self.constant = self.const(item.start)
         name, size = self.name(item.start), item.end - item.start
         if (isinstance(item, Blob) or item.kind in ('pointers', 'mixed')) and not item.vouched:
@@ -330,18 +331,19 @@ class Content(Writer):
                                                          'pointer: a type data.txt gives, or vouched on its row, '
                                                          'says so')
         if isinstance(item, Blob) and item.start % 4:
-            # the word on 4 that the blob starts inside, split across rows of data.txt. The loop above reads
-            # only the words one blob holds whole
+            # the word on 4 that the blob starts inside, split across rows of data.txt, and the fill that aligns
+            # a row, where the content's ranges hold the word. The loop above reads only the words one blob holds
+            # whole. Fill types nothing: Items holds it to the fill byte, which a word's low bytes can be
             low = item.start - item.start % 4
             spanned = [each for each in self.items[max(bisect_right(self.starts, low) - 1, 0):
                                                    bisect_left(self.starts, low + 4)] if each.end > low]
-            word = self.word(low)
-            if (in_ram(word) and all(isinstance(each, Blob) for each in spanned)
-                    and sum(min(each.end, low + 4) - max(each.start, low) for each in spanned) == 4):
-                raise EmitError(self.image, low, f'0x{word:08x} lies in RAM, across '
-                                + ' and '.join(self.name(each.start) for each in spanned)
-                                + ', arrays of no known structure, and nothing says whether it is a pointer: a type '
-                                  'data.txt gives says so')
+            held = all(any(start <= byte < end for start, end, _ in self.ranges) for byte in range(low, low + 4))
+            if held and all(isinstance(each, Blob) for each in spanned) and in_ram(self.word(low)):
+                covered = sum(min(each.end, low + 4) - max(each.start, low) for each in spanned)
+                parts = [self.name(each.start) for each in spanned] + (['alignment fill'] if covered < 4 else [])
+                raise EmitError(self.image, low, f'0x{self.word(low):08x} lies in RAM, across '
+                                f'{", ".join(parts[:-1])} and {parts[-1]}, bytes of no known structure, and nothing '
+                                'says whether it is a pointer: a type data.txt gives says so')
         if item.kind in ('pointers', 'mixed') and item.vouched:
             for address in range(item.start, item.end, 4):
                 word = self.word(address)
@@ -449,12 +451,13 @@ class Providers:
         self.config = config
         self.configs = {config.name: config}
         self.imported = {name: (image, symbol) for name, image, symbol, _, _ in imports()} \
-            if config.path == FIRST else {}
+            if config.name == FIRST else {}
         # each other image's own names, by address, read once a name lies in
         # neither the content's image's span nor 1ST_READ.BIN's
         self.owned = None
         self.rows = {}  # the type each row of a provider's data.txt gives, by the row's address
         self.defined = {}  # each C source's definitions
+        self.declared = {}  # each C source's declarations of each name
         self.texts = {}  # each C source's texts in the image, as {address: (name, length)}
         self.homes = None  # every image's Config, read once a text's source needs its home
         self.source_types = {}  # the Types of each C source element() reads, by its path
@@ -479,13 +482,13 @@ class Providers:
         The files it reads join read."""
         if name in self.imported:
             return [self.imported[name]]
-        for image in (self.config.name, FIRST.name):
+        for image in (self.config.name, FIRST):
             if self.holds(image, value):
                 return [(image, name)]
         if self.owned is None:
-            self.owned = {image: owned_names(CONFIG / image / 'symbols.txt')
-                          for image in images() if image not in (self.config.name, FIRST.name)}
-            self.read |= {CONFIG / image / 'symbols.txt' for image in self.owned}
+            self.owned = {image: owned_names(home(image) / 'symbols.txt')
+                          for image in images() if image not in (self.config.name, FIRST)}
+            self.read |= {home(image) / 'symbols.txt' for image in self.owned}
         return [(image, name) for image, table in self.owned.items() if name in table.get(value, ())
                 and self.holds(image, value)]
 
@@ -502,7 +505,7 @@ class Providers:
 
     def beside(self, value):
         """The images but 1ST_READ.BIN whose span holds value."""
-        return [image for image in images() if image != FIRST.name and self.holds(image, value)]
+        return [image for image in images() if image != FIRST and self.holds(image, value)]
 
     def holder(self, image, symbol, value):
         """The source of image's that holds symbol at value: the one whose row
@@ -577,44 +580,61 @@ class Providers:
     def definitions(self, source):
         """Each datum a C source declares, a file's or a function's static, by
         name, as DECLARATION reads them: its type, its qualifiers and any
-        pointer's * among it, whether it is an array, and its extents. The
-        source joins read."""
+        pointer's * among it, whether it is an array, and its extents. A
+        name the source declares more than once takes its last declaration,
+        as declarations() gives them. The source joins read."""
         if source not in self.defined:
             self.read.add(Path(source))
-            text = uncommented(content(source).decode(errors='replace'))
-            self.defined[source] = {found: (qualify(qualifiers, ctype) + (' *' if pointer else ''), bool(dims), dims)
-                                    for qualifiers, ctype, pointer, found, dims
-                                    in (match.groups() for match in matches(DECLARATION, text))}
+            text = uncommented(viewed(source, errors='replace'))
+            self.declared[source] = {}
+            for qualifiers, ctype, pointer, found, dims in (match.groups() for match in matches(DECLARATION, text)):
+                self.declared[source].setdefault(found, []).append(
+                    (qualify(qualifiers, ctype) + (' *' if pointer else ''), bool(dims), dims))
+            self.defined[source] = {found: each[-1] for found, each in self.declared[source].items()}
         return self.defined[source]
+
+    def declarations(self, source):
+        """Each declaration of each datum a C source declares, by name, in
+        the source's order, each as definitions() gives it. The two sides of
+        a guard can each declare a name (PORTS.md#switches). The source
+        joins read."""
+        self.definitions(source)
+        return self.declared[source]
 
     def element(self, name, start, value):
         """The index of the element of name's definition that starts at
-        value, where the tables give name at start, or None. The definition
-        must be an array of one extent, in the C source holder() gives. That
-        source's Types lay out the element and evaluate the extent, which
-        must hold the element. The files it reads join read."""
+        value, where the tables give name at start, or None. Each
+        declaration of the name in the C source holder() gives must be an
+        array of one extent that holds the element, at the one index. So
+        where a guard's two sides declare it, the shipped side's array and
+        the port's both hold the element the disc's pointer names. That
+        source's Types lay out each element and evaluate each extent. The
+        files it reads join read."""
         held = self.provider(name, start)
         if held is None:
             return None
         holder = self.holder(*held, start)
         if not holder or not holder.endswith('.c') or holder.startswith('gen/'):
             return None
-        ctype, array, dims = self.definitions(holder).get(held[1], (None, False, ''))
-        extents = EXTENT.findall(dims)
-        if not array or len(extents) != 1:
+        declared = self.declarations(holder).get(held[1], [])
+        if not declared or any(not array or len(EXTENT.findall(dims)) != 1 for _, array, dims in declared):
             return None
         if holder not in self.source_types:
             texts = {}
             included(Path(holder), texts)
             self.read |= set(texts)
             self.source_types[holder] = Types(list(texts.values()))
-        types = self.source_types[holder]
-        try:
-            index, rest = divmod(value - start, element_size(ctype, types))
-            count = types.evaluate(spelled(extents[0]))
-        except LayoutError:
-            return None
-        return index if not rest and index < count else None
+        types, indexes = self.source_types[holder], set()
+        for ctype, _, dims in declared:
+            try:
+                index, rest = divmod(value - start, element_size(ctype, types))
+                count = types.evaluate(spelled(EXTENT.findall(dims)[0]))
+            except LayoutError:
+                return None
+            if rest or index >= count:
+                return None
+            indexes.add(index)
+        return indexes.pop() if len(indexes) == 1 else None
 
     def __call__(self, name, value, pointees):
         """(image, symbol, ctype, whether it is an array) for a name the
@@ -765,7 +785,7 @@ def gcc_content(path, out):
         if not image.inside(low, high - low):
             fail(f'{config.splits}: 0x{low:08x} to 0x{high:08x} lies outside {path}, '
                  f'0x{image.base:08x} to 0x{image.end:08x}')
-    keys = keyed(image) if config.path == FIRST else {}
+    keys = keyed(image) if config.name == FIRST else {}
     ranges = [(low, high) for low, high, _ in rows]
     names = config.names
     declarations = config.declarations
@@ -778,7 +798,7 @@ def gcc_content(path, out):
     text = writer.source(f"{Path(path).name}'s content, as tools/content.py writes it for GCC", headers).text
     placed = writer.placed()
     script, expected = check(image, ranges, placed, writer.copies)
-    read = {Path(path), config.splits, config.path / 'symbols.txt', config.path / 'data.txt', FIRST / 'symbols.txt',
+    read = {Path(path), config.splits, config.path / 'symbols.txt', config.path / 'data.txt', home(FIRST) / 'symbols.txt',
             *declarations.texts, *providers.read}
     read |= {each for each in (IMPORTS, STAGE_LOADER, STAGE_HEADER) if each.exists()}
     listed = sorted(each.as_posix() for each in read)

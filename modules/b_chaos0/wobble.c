@@ -77,10 +77,17 @@ static Sint16 wobble_indices[WOBBLE_POINTS + 1] = {
 
 void chaos0_blink(int frames)
 {
+#if REGION <= REGION_JAPAN
     /* @hack spelling: the node through its address, which SHC pools to read
      * the model at offset 4 (MOV.L @(4,R5),R5 at 0x0c903586). as
      * chaos0_wobble_node.model, 18 of 19 words differ */
     NJS_MATERIAL *material = (&chaos0_wobble_node)->model->mats;
+#else
+    /* @hack spelling: the node through its address, which SHC pools to read
+     * the model at offset 4 (MOV.L @(4,R5),R5 at 0x0c903586). as
+     * chaos0_wobble_node->model, 18 of 19 words differ */
+    NJS_MATERIAL *material = chaos0_wobble_node->model->mats;
+#endif
 
     if (frames & 1) {
         material->attrflags &= ~NJD_SA_MASK;
@@ -106,7 +113,11 @@ void chaos0_set_material(NJS_OBJECT *object)
 
 static void wobble_destroy(struct task *task)
 {
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *object = &chaos0_wobble_node;
+#else
+    NJS_OBJECT *object = chaos0_wobble_node;
+#endif
 
     heap_free(object->model->points);
     heap_free(chaos0_wobble_radii);
@@ -117,7 +128,11 @@ void chaos0_wobble_step(struct task *task)
 {
     struct task_work *work = task->work;
     struct task_motion *motion = task->motion;
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *object = &chaos0_wobble_node;
+#else
+    NJS_OBJECT *object = chaos0_wobble_node;
+#endif
 
     switch (work->mode) {
     case WOBBLE_START: {
@@ -179,12 +194,33 @@ void chaos0_wobble_step(struct task *task)
             source = &chaos0_wobble_rest[*index];
             dest = &object->model->points[*index];
             distance = *radius++;
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+            /* the shipped code pushes the unit matrix, turns it about z and
+             * reads the point through it. src/main.c gives njInitMatrix a
+             * flag of 0, so njCalcVector scales nothing, and the turn alone
+             * moves the point. so SH4ZAM's turn in registers, zam_turned,
+             * gives it, within 2^-20 of the point's largest part, and copies
+             * it where the turn is 0, as the skipped njRotateZ does. the
+             * points are only drawn */
+            ang = work->ang.z * (distance + SWAY_AT_AXIS) / SWAY_AT_AXIS;
+            zam_store_vec3(dest, zam_turned(ZAM_Z, zam_load_vec3(source), ang));
+#else
             njPushMatrix(&_unit_matrix_);
             TURN_VIA(njRotateZ,
                      work->ang.z * (distance + SWAY_AT_AXIS) / SWAY_AT_AXIS,
                      ang);
             njCalcVector(NULL, source, dest);
             njPopMatrix(1);
+#endif
+#else
+            njPushMatrix(&_unit_matrix_);
+            TURN_VIA(njRotateZ,
+                     work->ang.z * (distance + SWAY_AT_AXIS) / SWAY_AT_AXIS,
+                     ang);
+            njCalcVector(NULL, source, dest);
+            njPopMatrix(1);
+#endif
         }
         break;
     }

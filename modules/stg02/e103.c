@@ -134,7 +134,11 @@ enum e103_action {
 #define SE_E103_JUMP 783
 #define SE_E103_LAND 785
 /* played as E-103's fall clears the stage */
+#if REGION <= REGION_JAPAN
 #define SE_E103_DOWN 1329
+#else
+#define SE_E103_DOWN 1320
+#endif
 
 /* hits it takes */
 #define E103_HEALTH 5
@@ -1117,6 +1121,16 @@ static void e103_fall(struct task *task)
 static void e103_run_mode(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION > REGION_JAPAN
+    struct e103 *e103 = task->extra;
+
+    /* @hack redundant: a never-run store through e103, which keeps the load
+     * of task->extra that nothing reads, MOV.L @(44,R14),R5 at 0x0c9029ce;
+     * without it, count unmeasured */
+    if (0) {
+        e103->ticks = 0;
+    }
+#endif
     switch (work->mode) {
     case E103_INTRO:
         if (work->submode) {
@@ -1272,9 +1286,30 @@ static void e103_draw(struct task *task)
         draw_tree(&e103_jet_object);
         if (e103->flags & E103_FLYING) {
             njSetTexture(&e102effect_texlist);
+#ifdef NONMATCHING
+            {
+                /* explicit = {0} keeps these in .data; overlay .bss is not
+                 * zeroed on load */
+                static NJS_MATERIAL flame_mats[4] = {0};
+                static NJS_MODEL flame_models[4] = {0};
+                static NJS_OBJECT flame_objects[4] = {0};
+                int fi = (e103->ticks >> 1) & 3;
+
+                if (flame_objects[fi].model == NULL) {
+                    flame_mats[fi] = e102_flame->model->mats[0];
+                    flame_mats[fi].attr_texId = fi + 8;
+                    flame_models[fi] = *e102_flame->model;
+                    flame_models[fi].mats = &flame_mats[fi];
+                    flame_objects[fi] = *e102_flame;
+                    flame_objects[fi].model = &flame_models[fi];
+                }
+                njSimpleDrawObject(&flame_objects[fi]);
+            }
+#else
             e102_flame->model->mats[0].attr_texId =
                 ((e103->ticks >> 1) & 3) + 8;
             njSimpleDrawObject(e102_flame);
+#endif
         }
         njPopMatrix(1);
     }

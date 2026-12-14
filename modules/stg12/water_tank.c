@@ -274,13 +274,20 @@ static void water_tank_run(struct task *task)
              * with FMOV.S @R4+ (0x0c90ca02, 0x0c90ca04). read as an array,
              * it goes through @(R0,R4), water_tank_run runs 4 bytes longer,
              * and 96 of 384 words differ */
+#if REGION <= REGION_JAPAN
             Float *point = node->pos;
+#else
+            Float *point;
+#endif
             Float dx;
             Float dy;
             Float dz;
             NJS_VECTOR out;
 
             out = water_tank_zero;
+#if REGION > REGION_JAPAN
+            point = node->pos;
+#endif
             dx = *point++;
             dy = *point++;
             dz = *point;
@@ -453,7 +460,15 @@ static void water_tank_piece_draw(struct task *task)
     struct task_work *work = task->work;
     Angle ang;
 
+#ifdef NONMATCHING
+    /* the piece's step turns it, draws it and then moves it. its parent's
+     * callback keeps the pass from giving it what its last step found, so
+     * step 1 draws it too, where port.h's FRAME_DRAWS says */
+    if (FRAME_DRAWS()) {
+        present_untimed(TRUE);
+#else
     if (frame_step == 0) {
+#endif
         texture_set_stage();
         njPushMatrix(NULL);
         njTranslateV(NULL, &work->pos);
@@ -463,6 +478,9 @@ static void water_tank_piece_draw(struct task *task)
         draw_model(PIECE(work)->node->model);
         draw_set_material(0.0F, 0.0F, 0.0F, 0.0F);
         njPopMatrix(1);
+#ifdef NONMATCHING
+        present_untimed(FALSE);
+#endif
     }
 }
 

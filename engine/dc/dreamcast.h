@@ -7,12 +7,14 @@
 #include <njtypes.h>
 
 /* syTmrGetCount's counts in a second, at 1.28 microseconds a count, and in
- * a vsync, at 59.94 Hz */
+ * a vsync, at 59.94 Hz (or 50 Hz in PAL50) */
 #define COUNTS_PER_SECOND 781250
 #define VSYNC_COUNTS 13034
+#define PAL_VSYNC_COUNTS 15625
 /* add the frame to the readout's counter and hitch counts, and to its page
  * where one shows. the readout is the port's on-screen timing display. a
- * frame at frame_interval 0, as in a skip, adds to none. age the note that
+ * frame at frame_interval 0, as in a skip, adds to none, and the counter's
+ * half second starts again from the last such frame. age the note that
  * names a flipped toggle by the frame's vsyncs, frame_interval plus late.
  * the times are in syTmrGetCount's counts. wait is when the frame's wait
  * began. busy is the time from the end of the last frame's wait up to wait.
@@ -39,11 +41,14 @@ enum overlay_mark {
  * nothing */
 void overlay_mark(enum overlay_mark mark);
 
-/* take the CPU's address errors and illegal instructions for the crash
- * screen, engine/dc/crash.h's. sbInitSystem calls it once syHwInit has set
- * the CPU's vectors and its caches, which it writes through. the
- * Dreamcast's alone */
+/* take each exception and interrupt whose handler is still Shinobi's
+ * syIntBrkRteRte for the crash screen, engine/dc/crash.h's. sbInitSystem
+ * calls it once syHwInit has set the CPU's vectors and its caches, which it
+ * writes through. the Dreamcast's alone */
 void crash_install(void);
+/* disarm the TMU2 stall watchdog before sbExitSystem hands off to the boot
+ * ROM or LOADER.BIN */
+void crash_stop(void);
 /* stop the game for good at a failure it can't go on from, and say so: what,
  * the failure in a few capitals, name, what failed, or null, and number, its
  * code. the Dreamcast writes them on its crash screen. a host ends its run

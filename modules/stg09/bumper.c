@@ -6,7 +6,9 @@
 #include <stdlib.h>
 
 #include "collision/collision.h"
+#if REGION <= REGION_JAPAN
 #include "collision/world.h"
+#endif
 #include "draw/model.h"
 #include "object/common.h"
 #include "player/player.h"
@@ -27,6 +29,11 @@ extern NJS_MODEL bumper_lit_model;
  * BUMPER2_BOUNCED is set from a post's hit until player 0 falls below
  * Bumper2 */
 #define BUMPER_TOUCHING 0x8000
+#ifdef NONMATCHING
+/* remembers whether the normal draw lit the bumper so the extra 60 fps picture
+ * matches when work->mode transitions 1 -> 0 */
+#define BUMPER_DRAWN_LIT 0x4000
+#endif
 #define BUMPER2_BOUNCED 0x200
 
 /* the draws a hit lights the bumper for, counted down in work->mode */
@@ -39,7 +46,9 @@ extern NJS_MODEL bumper_lit_model;
 #define BUMPER2_POST2_Z (-36.5F)
 
 #define BUMPER2_STEER 0.05F /* the stick's push along z */
+#if REGION <= REGION_JAPAN
 #define BUMPER2_TILT (-NJM_DEG_ANG(15)) /* gravity's tilt about x */
+#endif
 
 #define SE_BUMPER 245
 
@@ -82,12 +91,29 @@ static void bumper_draw(struct task *task)
     njTranslateV(NULL, &work->pos);
     TURN_VIA(njRotateZ, work->ang.z, ang);
     TURN_VIA(njRotateX, work->ang.x, ang);
+#ifdef NONMATCHING
+    if (!frame_redrawing) {
+        if (work->mode != 0) {
+            work->mode--;
+            work->flags |= BUMPER_DRAWN_LIT;
+            draw_model(&bumper_lit_model);
+        } else {
+            work->flags &= ~BUMPER_DRAWN_LIT;
+            draw_model(&bumper_model);
+        }
+    } else if (work->flags & BUMPER_DRAWN_LIT) {
+        draw_model(&bumper_lit_model);
+    } else {
+        draw_model(&bumper_model);
+    }
+#else
     if (work->mode != 0) {
         draw_model(&bumper_lit_model);
         work->mode--;
     } else {
         draw_model(&bumper_model);
     }
+#endif
     njPopMatrix(1);
 }
 
@@ -178,7 +204,9 @@ static void bumper2_run(struct task *task)
     task_step_children(task);
     if (work->flags & BUMPER2_BOUNCED) {
         if (work->pos.y > player_work[0]->pos.y) {
+#if REGION <= REGION_JAPAN
             world_tilt_gravity(BUMPER2_TILT, 0);
+#endif
             work->flags &= ~BUMPER2_BOUNCED;
         } else if (!(player_work[0]->flags & PLAYER_ON_LAND)) {
             stick = per_info[0]->x1 << 8;

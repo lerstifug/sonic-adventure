@@ -312,7 +312,7 @@ int shckit_translate(const struct shckit_text *text, void *dst, size_t cap,
 // is a place inspect can't see past. It is no error: a witness found apart
 // from it stands, but a function without a witness may still not be compiled
 // from C, or may hold one a limit hides. docs/inspect.md lists the rules, and
-// what was read and swept for each, with its gaps.
+// docs/inspect-evidence.md what was read and swept for each, with its gaps.
 //
 // SHC's inter-module optimizer can produce witnesses from C alone. To use a
 // witness from a linked image as evidence of origin, the caller must establish

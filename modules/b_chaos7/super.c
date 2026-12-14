@@ -1456,6 +1456,19 @@ void super_ball_shrink_start(struct task *task)
     task->draw = super_ball_shrink_draw;
     super_ball_shrink_draw(task);
 }
+#if REGION > REGION_JAPAN
+
+void super_dash_start(struct task *task)
+{
+    if (super_dash_alloc(task->work) == TRUE) {
+        task->step = super_dash_step;
+        task->draw = super_dash_draw;
+        task->destructor = super_dash_destroy;
+    } else {
+        task_kill(task);
+    }
+}
+#endif
 #pragma section
 
 static void super_aura_spray(NJS_POINT3 *pos, NJS_VECTOR *speed, Float scale)
@@ -1931,12 +1944,17 @@ static void super_dash_step(struct task *task)
         if (player != NULL) {
             vec.x = vec.z = 0.0F;
             vec.y = player_get(DASH(work)->player)->consts.center_y;
+#ifdef NONMATCHING
+            zam_vec3_turn_yxz(player->ang.x, -player->ang.y, player->ang.z,
+                              &vec, &offset);
+#else
             njPushMatrix(&_unit_matrix_);
             TURN(njRotateZ, player->ang.z);
             TURN(njRotateX, player->ang.x);
             TURN(njRotateY, -player->ang.y);
             njCalcVector(NULL, &vec, &offset);
             njPopMatrix(1);
+#endif
             njAddVector(&offset, &player->pos);
             vec = work->pos;
             work->pos = offset;
@@ -1968,12 +1986,17 @@ static void super_dash_step(struct task *task)
             count = original->model->nbPoint;
             vec.x = vec.z = 0.0F;
             vec.y = player_get(DASH(work)->player)->consts.center_y;
+#ifdef NONMATCHING
+            zam_vec3_turn_yxz(player->ang.x, -player->ang.y, player->ang.z,
+                              &vec, &offset);
+#else
             njPushMatrix(&_unit_matrix_);
             TURN(njRotateZ, player->ang.z);
             TURN(njRotateX, player->ang.x);
             TURN(njRotateY, -player->ang.y);
             njCalcVector(NULL, &vec, &offset);
             njPopMatrix(1);
+#endif
             njAddVector(&offset, &player->pos);
             vec = work->pos;
             njSubVector(&vec, &offset);
@@ -2020,6 +2043,7 @@ static void super_dash_destroy(struct task *task)
     }
 }
 
+#if REGION <= REGION_JAPAN
 #pragma section HEAD
 void super_dash_start(struct task *task)
 {
@@ -2032,3 +2056,5 @@ void super_dash_start(struct task *task)
     }
 }
 #pragma section
+
+#endif

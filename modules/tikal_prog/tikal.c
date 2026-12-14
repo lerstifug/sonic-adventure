@@ -708,10 +708,15 @@ static Bool tikal_follow_event(struct task_work *work,
     struct event_work *event = work->event;
 
     switch (event->action) {
+#if REGION <= REGION_JAPAN
     case EVENT_ACTION_DONE:
+#endif
     case EVENT_ACTION_RUN:
     case EVENT_ACTION_MOVE:
     case EVENT_ACTION_PUSH:
+#if REGION > REGION_JAPAN
+    case EVENT_ACTION_DONE:
+#endif
         work->flags |= PLAYER_EVENT_DRIVEN;
         break;
     case EVENT_ACTION_TURN_TO:
@@ -750,9 +755,15 @@ static Bool tikal_try_request(struct task_work *work,
     }
     switch (work->submode) {
     case PLAYER_MODE_SPRING:
+#if REGION <= REGION_JAPAN
     case PLAYER_MODE_BOUNCE_1:
     case PLAYER_MODE_BOUNCE_2:
     case PLAYER_MODE_BOUNCE_3:
+#else
+    case PLAYER_MODE_BOUNCE_3:
+    case PLAYER_MODE_BOUNCE_1:
+    case PLAYER_MODE_BOUNCE_2:
+#endif
         work->mode = TIKAL_SPRING;
         record->anim.action = ACTION_JUMP;
         work->flags &= ~PLAYER_ON_PATH;
@@ -1031,12 +1042,17 @@ static void tikal_look_step(struct task *task)
             facing.y = facing.z = 0.0F;
             facing.x = 1.0F;
             player_turn_to_world(owner, &facing);
+#ifdef NONMATCHING
+            zam_vec3_turn_yxz(target->ang.x, target->ang.y, target->ang.z,
+                              &event->look_pos, &direction);
+#else
             njPushMatrix(&_unit_matrix_);
             TURN(njRotateZ, target->ang.z);
             TURN(njRotateX, target->ang.x);
             TURN(njRotateY, target->ang.y);
             njCalcVector(NULL, &event->look_pos, &direction);
             njPopMatrix(1);
+#endif
             njAddVector(&direction, &target->pos);
             njSubVector(&direction, &shape->center);
             vector_get_angles(&direction, &facing, angles);

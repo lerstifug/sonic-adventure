@@ -1,5 +1,11 @@
 #include <errno.h>
 #include <math.h>
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+#include <float_bits.h>
+#include <sh4zam/shz_trig.h>
+#endif
+#endif
 
 extern float _in_coss(float x);
 
@@ -7,6 +13,15 @@ double cos(double x)
 {
     double result;
 
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+    /* restrict the FSCA fast path to angles whose radian-to-u16 phase stays
+     * well inside FTRC's signed 32-bit range */
+    if (float_is_finite((float)x) && shz_fabsf((float)x) <= 65536.0F) {
+        return shz_cosf((float)x);
+    }
+#endif
+#endif
     result = _in_coss(x);
     /* under -fpu=single a double is a float, one unsigned long wide. a NaN
      * result sets errno to EDOM, and an infinite one ERANGE */

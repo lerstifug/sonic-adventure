@@ -1132,9 +1132,30 @@ static void draw(struct task *task)
         draw_tree(&jet_object);
         if (extra->flags & BOSS_FLAME) {
             njSetTexture(&e102effect_texlist);
+#ifdef NONMATCHING
+            {
+                /* explicit = {0} keeps these in .data; overlay .bss is not
+                 * zeroed on load */
+                static NJS_MATERIAL flame_mats[4] = {0};
+                static NJS_MODEL flame_models[4] = {0};
+                static NJS_OBJECT flame_objects[4] = {0};
+                int fi = (extra->steps >> 1) & 3;
+
+                if (flame_objects[fi].model == NULL) {
+                    flame_mats[fi] = *e102_flame->model->mats;
+                    flame_mats[fi].attr_texId = fi + FLAME_TEXTURE;
+                    flame_models[fi] = *e102_flame->model;
+                    flame_models[fi].mats = &flame_mats[fi];
+                    flame_objects[fi] = *e102_flame;
+                    flame_objects[fi].model = &flame_models[fi];
+                }
+                njSimpleDrawObject(&flame_objects[fi]);
+            }
+#else
             e102_flame->model->mats->attr_texId =
                 ((extra->steps >> 1) & 3) + FLAME_TEXTURE;
             njSimpleDrawObject(e102_flame);
+#endif
         }
         njPopMatrix(1);
     }

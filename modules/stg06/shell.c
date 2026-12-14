@@ -380,6 +380,14 @@ static void sky_deck_shell_step(struct task *task)
     Float z;
     Float floor;
 
+#ifdef NONMATCHING
+    /* the shell draws, then moves and adds its place to its trail, which its
+     * record holds. the second picture's pass can give the callback the place
+     * the last step found, but no earlier trail, which would lead the shell
+     * by a step. so the shell asks for the frame's last work, as port.h's
+     * present_plain says */
+    present_plain();
+#endif
     x = *(Float *)speed;
     speed += sizeof(Float);
     y = *(Float *)speed;
@@ -502,8 +510,13 @@ static void sky_deck_shell_draw(struct task *task)
     njPushMatrix(NULL);
     njTranslateV(NULL, &work->pos);
     njScale(NULL, scale, scale, scale);
+#if REGION <= REGION_JAPAN
     TURN_VIA(njRotateY, work->record->yaw, ang);
     TURN_VIA(njRotateX, work->record->pitch, ang);
+#else
+    TURN(njRotateY, work->record->yaw);
+    TURN(njRotateX, work->record->pitch);
+#endif
     njPushMatrix(NULL);
     size = 1.0F;
     if (time < GLOW_STEPS) {
@@ -530,8 +543,13 @@ static void sky_deck_shell_draw(struct task *task)
         njPushMatrix(NULL);
         njTranslateV(NULL, &work->pos);
         njScale(NULL, scale, scale, scale);
+#if REGION <= REGION_JAPAN
         TURN_VIA(njRotateY, work->record->yaw, ang);
         TURN_VIA(njRotateX, work->record->pitch, ang);
+#else
+        TURN(njRotateY, work->record->yaw);
+        TURN(njRotateX, work->record->pitch);
+#endif
         scale = FLASH_FROM + (FLASH_GROW * (Float)work->timer);
         scale *= scale;
         njScale(NULL, scale, scale, scale);

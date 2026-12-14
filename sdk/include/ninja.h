@@ -300,6 +300,31 @@ void njClipZ(Float n, Float f);
 #define NJD_CLIP_INSIDE 2
 #define NJD_CLIP_OUTSIDE 3
 void njUserClipping(Int mode, NJS_POINT2 *p);
+#if REGION > REGION_JAPAN
+/* the lists Kamui's vertex buffer holds, Kamui's KMI_LISTS */
+#define VERTEX_LISTS 5
+/* what njGetSystemInfo reports. NativeLimit is the limit of Kamui's first
+ * parameter bank, and NativeCurrent the last address Kamui reports for it.
+ * NativePeak is the greatest NativeCurrent the calls have seen. each array
+ * holds a size for each list, by list number. CurrentVertexBufSize holds the
+ * bytes each list has taken since njWaitVSync or njFlipFrameBuffer last
+ * returned. the times are the last vertex transfer's and the last render's,
+ * in microseconds */
+typedef struct {
+    Uint32 NativeLimit;
+    Uint32 NativeCurrent;
+    Uint32 NativePeak;
+    Uint32 InternalVertexBufSize[VERTEX_LISTS];
+    Uint32 MaxVertexBufSize[VERTEX_LISTS];
+    Uint32 LastTATime;
+    Uint32 LastRenderTime;
+    Uint32 CurrentVertexBufSize[VERTEX_LISTS];
+    Uint32 reserved[12];
+} NJS_SYSTEMINFO;
+/* fill info from Kamui's state, US 1.005's Ninja on. info->NativePeak must
+ * hold the last call's peak, or 0 */
+void njGetSystemInfo(NJS_SYSTEMINFO *info);
+#endif
 
 /* empty the matrix stack and make its base the current matrix: the current
  * view's matrix after a scale of -1 in x and y. copy the base to
@@ -999,7 +1024,11 @@ void njPolygonCullingSize(Float size);
 /* njMemCopy copies num bytes, njMemCopy2 num halves and njMemCopy4 num longs
  * from src to dst, one at a time, first to last. num must be at least 1: each
  * copies before it counts, so 0 or less runs on until the count wraps.
- * njMemCopy2's and njMemCopy4's dst and src must be aligned to the element */
+ * njMemCopy2's and njMemCopy4's dst and src must be aligned to the element.
+ * make dc's njMemCopy copies a num above 0 by memcpy, and its njMemCopy4 by
+ * SH4ZAM's shz_memcpy4, so for those two the blocks must not overlap.
+ * memcpy copies a block in system RAM by SH4ZAM's copies, and any other a
+ * byte at a time, last to first where dst lies above src */
 void njMemCopy(void *dst, const void *src, Sint32 num);
 void njMemCopy2(void *dst, const void *src, Sint32 num);
 void njMemCopy4(void *dst, const void *src, Sint32 num);
@@ -1283,6 +1312,161 @@ void njInitSprite(void);
 
 #ifdef DREAMCAST
 #include <ninja_zam.h>
+#else
+static inline void zam_vec3_turn_x(Angle angx, const NJS_VECTOR *in,
+                                   NJS_VECTOR *out)
+{
+    NJS_VECTOR v = *in;
+
+    njPushMatrix(&_unit_matrix_);
+    if (angx) {
+        njRotateX(NULL, angx);
+    }
+    njCalcVector(NULL, &v, &v);
+    njPopMatrix(1);
+    *out = v;
+}
+
+static inline void zam_vec3_turn_y(Angle angy, const NJS_VECTOR *in,
+                                   NJS_VECTOR *out)
+{
+    NJS_VECTOR v = *in;
+
+    njPushMatrix(&_unit_matrix_);
+    if (angy) {
+        njRotateY(NULL, angy);
+    }
+    njCalcVector(NULL, &v, &v);
+    njPopMatrix(1);
+    *out = v;
+}
+
+static inline void zam_vec3_turn_z(Angle angz, const NJS_VECTOR *in,
+                                   NJS_VECTOR *out)
+{
+    NJS_VECTOR v = *in;
+
+    njPushMatrix(&_unit_matrix_);
+    if (angz) {
+        njRotateZ(NULL, angz);
+    }
+    njCalcVector(NULL, &v, &v);
+    njPopMatrix(1);
+    *out = v;
+}
+
+static inline void zam_vec3_turn_yxz(Angle angx, Angle angy, Angle angz,
+                                     const NJS_VECTOR *in, NJS_VECTOR *out)
+{
+    NJS_VECTOR v = *in;
+
+    njPushMatrix(&_unit_matrix_);
+    if (angz) {
+        njRotateZ(NULL, angz);
+    }
+    if (angx) {
+        njRotateX(NULL, angx);
+    }
+    if (angy) {
+        njRotateY(NULL, angy);
+    }
+    njCalcVector(NULL, &v, &v);
+    njPopMatrix(1);
+    *out = v;
+}
+
+static inline void zam_vec3_turn_zxy(Angle angx, Angle angy, Angle angz,
+                                     const NJS_VECTOR *in, NJS_VECTOR *out)
+{
+    NJS_VECTOR v = *in;
+
+    njPushMatrix(&_unit_matrix_);
+    if (angy) {
+        njRotateY(NULL, angy);
+    }
+    if (angx) {
+        njRotateX(NULL, angx);
+    }
+    if (angz) {
+        njRotateZ(NULL, angz);
+    }
+    njCalcVector(NULL, &v, &v);
+    njPopMatrix(1);
+    *out = v;
+}
+
+static inline void zam_vec3_place_y(const NJS_POINT3 *at, Angle angy,
+                                    const NJS_POINT3 *in, NJS_POINT3 *out)
+{
+    NJS_POINT3 p = *in;
+
+    njPushMatrix(&_unit_matrix_);
+    njTranslate(NULL, at->x, at->y, at->z);
+    if (angy) {
+        njRotateY(NULL, angy);
+    }
+    njCalcPoint(NULL, &p, &p);
+    njPopMatrix(1);
+    *out = p;
+}
+
+static inline void zam_vec3_place_xyz(const NJS_POINT3 *at, Angle angx,
+                                      Angle angy, Angle angz,
+                                      const NJS_POINT3 *in, NJS_POINT3 *out)
+{
+    NJS_POINT3 p = *in;
+
+    njPushMatrix(&_unit_matrix_);
+    njTranslate(NULL, at->x, at->y, at->z);
+    if (angz) {
+        njRotateZ(NULL, angz);
+    }
+    if (angy) {
+        njRotateY(NULL, angy);
+    }
+    if (angx) {
+        njRotateX(NULL, angx);
+    }
+    njCalcPoint(NULL, &p, &p);
+    njPopMatrix(1);
+    *out = p;
+}
+
+static inline void zam_vec3_place_yxz(const NJS_POINT3 *at, Angle angx,
+                                      Angle angy, Angle angz,
+                                      const NJS_POINT3 *in, NJS_POINT3 *out)
+{
+    NJS_POINT3 p = *in;
+
+    njPushMatrix(&_unit_matrix_);
+    njTranslate(NULL, at->x, at->y, at->z);
+    if (angz) {
+        njRotateZ(NULL, angz);
+    }
+    if (angx) {
+        njRotateX(NULL, angx);
+    }
+    if (angy) {
+        njRotateY(NULL, angy);
+    }
+    njCalcPoint(NULL, &p, &p);
+    njPopMatrix(1);
+    *out = p;
+}
+
+static inline void zam_xmtrx_transform_points(const void *in, Uint32 in_stride,
+                                              void *out, Uint32 out_stride,
+                                              Uint32 count)
+{
+    const Uint8 *src = (const Uint8 *)in;
+    Uint8 *dst = (Uint8 *)out;
+    Uint32 i;
+
+    for (i = 0; i < count; i++) {
+        njCalcPoint(NULL, (NJS_POINT3 *)(src + i * in_stride),
+                    (NJS_POINT3 *)(dst + i * out_stride));
+    }
+}
 #endif
 #endif
 

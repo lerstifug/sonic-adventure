@@ -28,6 +28,11 @@
 #define JOIN_REACH 40.0F
 #define HANG_REACH 10.0F
 #define LEDGE_REACH 5.0F
+#if REGION > REGION_JAPAN
+/* Big's reach for a ledge. his ledge box also grows by LEDGE_REACH twice
+ * across x and z */
+#define BIG_LEDGE_REACH 10.0F
+#endif
 /* a stretch takes the camera when a player comes within CAMERA_REACH of
  * one of its points. it can hand the camera back once the player is out of
  * its box grown by CAMERA_LEAVE. it can also do so once any of its points
@@ -77,6 +82,7 @@ static NJS_POINT3COL path_draw_lines = {
     (CAMERA_STRETCH_WALLS | CAMERA_STRETCH_MEASURE | CAMERA_STRETCH_EASE)
 #define STRETCH_OPEN (CAMERA_STRETCH_MEASURE | CAMERA_STRETCH_EASE)
 
+#if REGION <= REGION_JAPAN
 #define PATH_CAMERAS 14
 /* clang-format off */
 static struct camera_path path_cameras[PATH_CAMERAS] = {
@@ -123,12 +129,23 @@ static struct camera_path path_cameras[PATH_CAMERAS] = {
      0.0F, 10.0F, 0.4F, 80.0F, 0.0F, 1, 1, 20, {0.0F, 0.0F, 0.0F},
      {0.0F, 0.0F, 0.0F}, {0}, NJM_DEG_ANG(1), 0.08F},
 };
+#else
+#define PATH_CAMERAS 10
+/* clang-format off */
+static struct camera_path path_cameras[PATH_CAMERAS] = {
+#include "path/steps/path_cameras.inc"
+};
+#endif
 /* clang-format on */
 static struct camera_path *path_camera_list[PATH_CAMERAS] = {
     &path_cameras[0],  &path_cameras[1],  &path_cameras[2],  &path_cameras[3],
     &path_cameras[4],  &path_cameras[5],  &path_cameras[6],  &path_cameras[7],
+#if REGION <= REGION_JAPAN
     &path_cameras[8],  &path_cameras[9],  &path_cameras[10], &path_cameras[11],
     &path_cameras[12], &path_cameras[13],
+#else
+    &path_cameras[8], &path_cameras[9],
+#endif
 };
 
 /* draw two lines at two of every four points, leaving out the last. one
@@ -296,6 +313,27 @@ void path_join_step(struct task *task)
                     continue;
                 }
                 for (j = 0; j < path->count - 1; j++) {
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+                    /* faster: test squared distance against JOIN_REACH^2
+                     * via FIPR without FSQRT */
+                    (void)to;
+                    if (shz_vec3_distance_sqr(
+                            zam_load_vec3(&path->points[j].pos),
+                            zam_load_vec3(&player->pos)) <
+                        JOIN_REACH * JOIN_REACH) {
+                        break;
+                    }
+#else
+                    to.x = path->points[j].pos.x - player->pos.x;
+                    to.y = path->points[j].pos.y - player->pos.y;
+                    to.z = path->points[j].pos.z - player->pos.z;
+                    if ((to.x * to.x) + (to.y * to.y) + (to.z * to.z) <
+                        JOIN_REACH * JOIN_REACH) {
+                        break;
+                    }
+#endif
+#else
                     to.x = path->points[j].pos.x;
                     to.y = path->points[j].pos.y;
                     to.z = path->points[j].pos.z;
@@ -303,6 +341,7 @@ void path_join_step(struct task *task)
                     if (njScalor(&to) < JOIN_REACH) {
                         break;
                     }
+#endif
                 }
                 if (j >= path->count - 1) {
                     continue;
@@ -327,6 +366,9 @@ void path_hang_step(struct task *task)
     struct path *path = PATH_VARS(work)->path;
     struct task_work *player;
     NJS_VECTOR to;
+#if REGION > REGION_JAPAN
+    Float reach;
+#endif
     int number;
     int i;
     int j;
@@ -400,6 +442,27 @@ void path_hang_step(struct task *task)
                     continue;
                 }
                 for (j = 0; j < path->count; j++) {
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+                    /* faster: test squared distance against HANG_REACH^2
+                     * via FIPR without FSQRT */
+                    (void)to;
+                    if (shz_vec3_distance_sqr(
+                            zam_load_vec3(&path->points[j].pos),
+                            zam_load_vec3(&player->pos)) <
+                        HANG_REACH * HANG_REACH) {
+                        break;
+                    }
+#else
+                    to.x = path->points[j].pos.x - player->pos.x;
+                    to.y = path->points[j].pos.y - player->pos.y;
+                    to.z = path->points[j].pos.z - player->pos.z;
+                    if ((to.x * to.x) + (to.y * to.y) + (to.z * to.z) <
+                        HANG_REACH * HANG_REACH) {
+                        break;
+                    }
+#endif
+#else
                     to.x = path->points[j].pos.x;
                     to.y = path->points[j].pos.y;
                     to.z = path->points[j].pos.z;
@@ -407,6 +470,7 @@ void path_hang_step(struct task *task)
                     if (njScalor(&to) < HANG_REACH) {
                         break;
                     }
+#endif
                 }
                 if (j >= path->count) {
                     continue;
@@ -425,6 +489,7 @@ void path_hang_step(struct task *task)
 /* a player within LEDGE_REACH of a point holds on to a ledge there,
  * turned to the work's ang. the path holds the player until PLAYER_ON_PATH
  * clears, then waits LEDGE_WAIT steps before it can take that player again */
+#if REGION <= REGION_JAPAN
 void path_ledge_step(struct task *task)
 {
     struct task_work *work = task->work;
@@ -504,6 +569,27 @@ void path_ledge_step(struct task *task)
                     continue;
                 }
                 for (j = 0; j < path->count; j++) {
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+                    /* faster: test squared distance against LEDGE_REACH^2
+                     * via FIPR without FSQRT */
+                    (void)to;
+                    if (shz_vec3_distance_sqr(
+                            zam_load_vec3(&path->points[j].pos),
+                            zam_load_vec3(&player->pos)) <
+                        LEDGE_REACH * LEDGE_REACH) {
+                        break;
+                    }
+#else
+                    to.x = path->points[j].pos.x - player->pos.x;
+                    to.y = path->points[j].pos.y - player->pos.y;
+                    to.z = path->points[j].pos.z - player->pos.z;
+                    if ((to.x * to.x) + (to.y * to.y) + (to.z * to.z) <
+                        LEDGE_REACH * LEDGE_REACH) {
+                        break;
+                    }
+#endif
+#else
                     to.x = path->points[j].pos.x;
                     to.y = path->points[j].pos.y;
                     to.z = path->points[j].pos.z;
@@ -511,6 +597,7 @@ void path_ledge_step(struct task *task)
                     if (njScalor(&to) < LEDGE_REACH) {
                         break;
                     }
+#endif
                 }
                 if (j >= path->count) {
                     continue;
@@ -525,6 +612,141 @@ void path_ledge_step(struct task *task)
         break;
     }
 }
+#else
+void path_ledge_step(struct task *task)
+{
+    struct task_work *work = task->work;
+    struct path *path = PATH_VARS(work)->path;
+    struct task_work *player;
+    NJS_VECTOR to;
+    Float reach;
+    int number;
+    int i;
+    int j;
+
+    switch (work->mode) {
+    case PATH_SET_UP:
+        HELD(work) = 0;
+        PATH_VARS(work)->wait[0] = PATH_VARS(work)->wait[1] = LEDGE_WAIT;
+        HIGH(work).x = LOW(work).x = path->points[0].pos.x;
+        HIGH(work).y = LOW(work).y = path->points[0].pos.y;
+        HIGH(work).z = LOW(work).z = path->points[0].pos.z;
+        for (i = 0; i < path->count; i++) {
+            if (path->points[i].pos.x > HIGH(work).x) {
+                HIGH(work).x = path->points[i].pos.x;
+            }
+            if (path->points[i].pos.y > HIGH(work).y) {
+                HIGH(work).y = path->points[i].pos.y;
+            }
+            if (path->points[i].pos.z > HIGH(work).z) {
+                HIGH(work).z = path->points[i].pos.z;
+            }
+            if (path->points[i].pos.x < LOW(work).x) {
+                LOW(work).x = path->points[i].pos.x;
+            }
+            if (path->points[i].pos.y < LOW(work).y) {
+                LOW(work).y = path->points[i].pos.y;
+            }
+            if (path->points[i].pos.z < LOW(work).z) {
+                LOW(work).z = path->points[i].pos.z;
+            }
+        }
+        HIGH(work).x += LEDGE_REACH;
+        HIGH(work).y += LEDGE_REACH;
+        HIGH(work).z += LEDGE_REACH;
+        LOW(work).x -= LEDGE_REACH;
+        LOW(work).y -= LEDGE_REACH;
+        LOW(work).z -= LEDGE_REACH;
+        if (get_character() == CHARACTER_BIG) {
+            HIGH(work).x += LEDGE_REACH;
+            HIGH(work).z += LEDGE_REACH;
+            LOW(work).x -= LEDGE_REACH;
+            LOW(work).z -= LEDGE_REACH;
+        }
+        work->mode = PATH_RUN;
+        break;
+    case PATH_RUN:
+        if (stage_get_stage_act() != PATH_VARS(work)->stage_act) {
+            task_kill(task);
+            break;
+        }
+        for (number = 0; number < 2; number++) {
+            player = player_work[number];
+            if (player == NULL) {
+                continue;
+            }
+            if (!(HELD(work) & (1 << number))) {
+                if (++PATH_VARS(work)->wait[number] < LEDGE_WAIT) {
+                    continue;
+                }
+                PATH_VARS(work)->wait[number] = LEDGE_WAIT;
+                if (player->pos.x > HIGH(work).x) {
+                    continue;
+                }
+                if (player->pos.y > HIGH(work).y) {
+                    continue;
+                }
+                if (player->pos.z > HIGH(work).z) {
+                    continue;
+                }
+                if (player->pos.x < LOW(work).x) {
+                    continue;
+                }
+                if (player->pos.y < LOW(work).y) {
+                    continue;
+                }
+                if (player->pos.z < LOW(work).z) {
+                    continue;
+                }
+                if (get_character() == CHARACTER_BIG) {
+                    reach = BIG_LEDGE_REACH;
+                } else {
+                    reach = LEDGE_REACH;
+                }
+                for (j = 0; j < path->count; j++) {
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+                    /* faster: test squared distance against reach^2 via FIPR
+                     * without FSQRT */
+                    (void)to;
+                    if (shz_vec3_distance_sqr(
+                            zam_load_vec3(&path->points[j].pos),
+                            zam_load_vec3(&player->pos)) < reach * reach) {
+                        break;
+                    }
+#else
+                    to.x = path->points[j].pos.x - player->pos.x;
+                    to.y = path->points[j].pos.y - player->pos.y;
+                    to.z = path->points[j].pos.z - player->pos.z;
+                    if ((to.x * to.x) + (to.y * to.y) + (to.z * to.z) <
+                        reach * reach) {
+                        break;
+                    }
+#endif
+#else
+                    to.x = path->points[j].pos.x;
+                    to.y = path->points[j].pos.y;
+                    to.z = path->points[j].pos.z;
+                    njSubVector(&to, &player->pos);
+                    if (njScalor(&to) < reach) {
+                        break;
+                    }
+#endif
+                }
+                if (j >= path->count) {
+                    continue;
+                }
+                player_ledge_path(number, path, j, &work->ang);
+                HELD(work) |= 1 << number;
+            } else if (!(player->flags & PLAYER_ON_PATH)) {
+                PATH_VARS(work)->wait[number] = 0;
+                HELD(work) &= ~(1 << number);
+            }
+        }
+        break;
+    }
+}
+#endif
 
 /* a player within CAMERA_REACH of one of the stretch's points has the
  * stretch take the camera. it doesn't while the camera runs at the comp or
@@ -585,6 +807,43 @@ static void path_camera_step(struct task *task)
             if (player->pos.z < LOW(work).z - CAMERA_REACH) {
                 continue;
             }
+#ifdef NONMATCHING
+            /* faster: test squared distances against CAMERA_REACH^2 without
+             * FSQRT, stopping as soon as any point is within reach */
+#ifdef DREAMCAST
+            {
+                shz_vec3_t p = zam_load_vec3(&player->pos);
+
+                (void)to;
+                for (i = camera->first; i < path->count - camera->skip; i++) {
+                    away = shz_vec3_distance_sqr(
+                        zam_load_vec3(&path->points[i].pos), p);
+                    if (away < distance || i == camera->first) {
+                        distance = away;
+                        if (distance <= CAMERA_REACH * CAMERA_REACH) {
+                            break;
+                        }
+                    }
+                }
+            }
+#else
+            for (i = camera->first; i < path->count - camera->skip; i++) {
+                to.x = path->points[i].pos.x - player->pos.x;
+                to.y = path->points[i].pos.y - player->pos.y;
+                to.z = path->points[i].pos.z - player->pos.z;
+                away = (to.x * to.x) + (to.y * to.y) + (to.z * to.z);
+                if (away < distance || i == camera->first) {
+                    distance = away;
+                    if (distance <= CAMERA_REACH * CAMERA_REACH) {
+                        break;
+                    }
+                }
+            }
+#endif
+            if (distance > CAMERA_REACH * CAMERA_REACH) {
+                continue;
+            }
+#else
             for (i = camera->first; i < path->count - camera->skip; i++) {
                 to.x = path->points[i].pos.x;
                 to.y = path->points[i].pos.y;
@@ -597,6 +856,7 @@ static void path_camera_step(struct task *task)
             if (distance > CAMERA_REACH) {
                 continue;
             }
+#endif
             camera->path = path;
             CAMERA_VARS(camera_work)->path = camera;
             camera_override(camera_step_path, 0, CAMERA_BY_STEP);
@@ -625,6 +885,40 @@ static void path_camera_step(struct task *task)
                 player->pos.y >= LOW(work).y - CAMERA_LEAVE &&
                 player->pos.z >= LOW(work).z - CAMERA_LEAVE) {
                 distance = 0.0F;
+#ifdef NONMATCHING
+                /* faster: test squared distances against CAMERA_LEAVE^2
+                 * without FSQRT, stopping as soon as any point exceeds leave */
+#ifdef DREAMCAST
+                {
+                    shz_vec3_t p = zam_load_vec3(&player->pos);
+
+                    (void)to;
+                    for (i = camera->first; i < path->count - camera->skip;
+                         i++) {
+                        away = shz_vec3_distance_sqr(
+                            zam_load_vec3(&path->points[i].pos), p);
+                        if (away > CAMERA_LEAVE * CAMERA_LEAVE) {
+                            distance = away;
+                            break;
+                        }
+                    }
+                }
+#else
+                for (i = camera->first; i < path->count - camera->skip; i++) {
+                    to.x = path->points[i].pos.x - player->pos.x;
+                    to.y = path->points[i].pos.y - player->pos.y;
+                    to.z = path->points[i].pos.z - player->pos.z;
+                    away = (to.x * to.x) + (to.y * to.y) + (to.z * to.z);
+                    if (away > CAMERA_LEAVE * CAMERA_LEAVE) {
+                        distance = away;
+                        break;
+                    }
+                }
+#endif
+                if (distance <= CAMERA_LEAVE * CAMERA_LEAVE) {
+                    continue;
+                }
+#else
                 for (i = camera->first; i < path->count - camera->skip; i++) {
                     to.x = path->points[i].pos.x;
                     to.y = path->points[i].pos.y;
@@ -638,6 +932,7 @@ static void path_camera_step(struct task *task)
                 if (distance <= CAMERA_LEAVE) {
                     continue;
                 }
+#endif
             }
             PATH_VARS(work)->wait[number] = 0;
             HELD(work) &= ~(1 << number);
@@ -690,6 +985,7 @@ static void path_camera_init(struct task *task)
     task->step = path_camera_step;
 }
 
+#if REGION <= REGION_JAPAN
 /* SHC places functions in source order, so path_camera_4 stays before
  * path_camera_0, as the image has it (0x8c06fa22) */
 void path_camera_4(struct task *task)
@@ -698,6 +994,7 @@ void path_camera_4(struct task *task)
     path_camera_init(task);
 }
 
+#endif
 void path_camera_0(struct task *task)
 {
     task->work->submode = 0;
@@ -722,6 +1019,14 @@ void path_camera_3(struct task *task)
     path_camera_init(task);
 }
 
+#if REGION > REGION_JAPAN
+void path_camera_4(struct task *task)
+{
+    task->work->submode = 4;
+    path_camera_init(task);
+}
+
+#endif
 void path_camera_5(struct task *task)
 {
     task->work->submode = 5;
@@ -752,6 +1057,7 @@ void path_camera_9(struct task *task)
     path_camera_init(task);
 }
 
+#if REGION <= REGION_JAPAN
 void path_camera_10(struct task *task)
 {
     task->work->submode = 10;
@@ -775,3 +1081,5 @@ void path_camera_13(struct task *task)
     task->work->submode = 13;
     path_camera_init(task);
 }
+
+#endif

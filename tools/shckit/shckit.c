@@ -4639,8 +4639,8 @@ int shckit_translate(const struct shckit_text *text, void *dst, size_t cap,
 // a code section, reached or not. The stack rule follows control from the
 // entry, through branches to the function's own labels, until it meets what
 // it can't follow: a limit. It judges what follows an odd number of FSCHGs
-// too, on the lines it reaches. docs/inspect.md has the rules and their
-// evidence.
+// too, on the lines it reaches. docs/inspect.md has the rules, and
+// docs/inspect-evidence.md their evidence.
 
 // The instruction rules. A rule with operands is a template's: SHC is known
 // to write the instruction with those alone.

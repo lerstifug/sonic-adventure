@@ -84,8 +84,9 @@ if '-MD' in args or '-M' in args:
 '''
 # a pass over one file, as tools/floats.py, marks.py's mark and ninja, and refs.py are: it adds a line to the .i or
 # .ll file its arguments name, MARK and its other arguments. marks.py's tree copies src/, modules/ and events/'s C
-# and headers under its directory, each under a line of MARK, writes a file only where its text changes, as the
-# slice's does, and removes none
+# and headers under its directory, each under a line of MARK, and writes a file only where its text changes. It
+# removes each C file or header under those three in its directory whose source is gone, and no other, as the
+# slice's does
 PASS = r'''import os
 import sys
 MARK = 'a pass'
@@ -106,6 +107,11 @@ if args[0] == 'tree':
                 if name.endswith(('.c', '.h')):
                     path = os.path.join(directory, name)
                     put(os.path.join(args[1], path), f'/* {MARK} */\n' + open(path).read())
+        for directory, _, names in os.walk(os.path.join(args[1], root)):
+            for name in names:
+                copy = os.path.join(directory, name)
+                if name.endswith(('.c', '.h')) and not os.path.isfile(os.path.relpath(copy, args[1])):
+                    os.remove(copy)
     put(os.path.join(args[1], 'overlaid.txt'), 'none\n')
 else:
     read = next(arg for arg in args if arg.endswith(('.i', '.ll')))
@@ -175,11 +181,11 @@ SLICE = {
     **{path: (ROOT / path).read_text() for path in ('engine/engine.mk', 'engine/mk/owner.mk', 'engine/mk/drawers.mk',
                                                     'engine/mk/play_math.mk', 'engine/mk/replay.mk')},
     'engine/mk/native.mk': NATIVE_MK,
-    'config/1st_read/splits.txt': ('src/main.c  P  0x8c0101a0  0x8c0101b0\n'
+    'config/jp/1st_read/splits.txt': ('src/main.c  P  0x8c0101a0  0x8c0101b0\n'
                                    'sdk/ninja/njSin.c  P  0x8c0101b0  0x8c0101c0\n'
                                    'sdk/runtime/rand.c  P  0x8c0101c0  0x8c0101d0\n'),
-    **{f'config/{image}/splits.txt': '' for image in ('advertise', 'b_robo', 'b_e101_r', 'loader')},
-    'config/imports.txt': '', 'config/1st_read/imports.txt': '',
+    **{f'config/jp/{image}/splits.txt': '' for image in ('advertise', 'b_robo', 'b_e101_r', 'loader')},
+    'config/imports.txt': '', 'config/jp/1st_read/imports.txt': '',
     'src/main.c': '#include "main.h"\n#include "shared.h"\nint main_word;\n',
     'src/main.h': '/* main.h */\n', 'src/shared.h': '/* src/shared.h */\n',
     'modules/shared.h': '/* modules/shared.h */\n', 'src/unread.h': '/* unread.h */\n',
@@ -380,16 +386,17 @@ class Slice(unittest.TestCase):
     def test_builds_again_what_a_pass_or_a_writer_gives_once_its_script_or_a_module_it_imports_changes(self):
         # the float pass, marks.py and refs.py read each source of the game's C, and marks.py and refs.py the
         # adapter's. refs.py reads the shim's too, and the front end's passes through none. tools/float_value.py is
-        # one of the modules the float pass imports. Each writer's file reaches the link. stubs.py imports
-        # tools/tables.py through tools/memory.py, as the anchors' command does: both files stand empty here before
-        # that module changes, and make writes both again
+        # one of the modules the float pass imports, and tools/tables.py another, through tools/regions.py. Each
+        # writer's file reaches the link. stubs.py imports tools/tables.py through tools/memory.py, as the anchors'
+        # command does: both files stand empty here before that module changes, and make writes both again
         root, files = self.built(), {}
         for script, sources in (('tools/floats.py', PASSED), ('tools/float_value.py', PASSED),
                                 ('engine/tools/marks.py', sorted(PASSED + ['engine/sa1/records.c'])),
                                 ('engine/tools/refs.py',
                                  sorted(PASSED + ['engine/native/runner.c', 'engine/sa1/records.c'])),
                                 ('engine/tools/asm2c.py', [f'{NATIVE}/asm.c']), ('engine/tools/programs.py', []),
-                                ('tools/tables.py', []), ('engine/tools/stubs.py', [])):
+                                ('tools/tables.py', sorted(PASSED + [f'{NATIVE}/asm.c'])),
+                                ('engine/tools/stubs.py', [])):
             with self.subTest(script=script):
                 written = {path: (root / path).read_text() for path in (f'{NATIVE}/stubs.c', f'{NATIVE}/anchors.txt')}
                 if script == 'tools/tables.py':
@@ -422,7 +429,7 @@ class Slice(unittest.TestCase):
         floats = imported(['floats'])
         self.assertLessEqual({'tools/float_value.py', 'tools/layout.py', 'tools/csource.py'}, floats)
         makefiles = {'engine/engine.mk', 'engine/mk/play_math.mk', 'engine/mk/native.mk', f'{NATIVE}/request.txt'}
-        passes = {*floats, *makefiles, 'engine/tools/marks.py', 'engine/tools/refs.py', 'config/compilers.mk',
+        passes = {*floats, *makefiles, 'engine/tools/marks.py', 'engine/tools/refs.py', 'config/jp/compilers.mk',
                   f'{NATIVE}/headers.txt', f'{TREE}/overlaid.txt'}
         for source in PASSED:
             with self.subTest(source=source):
@@ -436,18 +443,18 @@ class Slice(unittest.TestCase):
         stubs = closure('engine/tools/stubs.py')
         self.assertLessEqual({'engine/tools/coff.py', 'tools/memory.py', 'tools/tables.py'}, stubs)
         self.assertEqual(stubs - needs(f'{NATIVE}/stubs.c'), set())
-        self.assertEqual((imported(['images', 'memory']) | {'src/system/loader.h', 'config/mod/splits.txt'}) -
+        self.assertEqual((imported(['images', 'memory']) | {'src/system/loader.h', 'config/jp/mod/splits.txt'}) -
                          needs(f'{NATIVE}/anchors.txt'), set())
         for linked in ('program-mod.r', 'programs.c', 'stubs.c', 'play'):
             with self.subTest(linked=linked):
                 self.assertEqual(({f'{NATIVE}/objects.txt'} | makefiles) - needs(f'{NATIVE}/{linked}'), set())
 
     def test_builds_again_what_a_make_file_s_setting_changes(self):
-        # config/compilers.mk gives the float pass SHC's flags for the game's C, engine/engine.mk the directory of the
+        # config/jp/compilers.mk gives the float pass SHC's flags for the game's C, engine/engine.mk the directory of the
         # engine's headers, which the host's C searches, and play math's fragment the directory of its header
         root, files = self.built(), {}
         for path, old, new, sources in (
-                ('config/compilers.mk', 'GAME := -cpu=sh4\n', 'GAME := -cpu=sh4 -fpu=single\n',
+                ('config/jp/compilers.mk', 'GAME := -cpu=sh4\n', 'GAME := -cpu=sh4 -fpu=single\n',
                  ['modules/mod/a.c', 'src/main.c']),
                 ('engine/engine.mk', 'ENGINE_INCLUDE  := engine/include\n', 'ENGINE_INCLUDE  := engine/sa1\n', HOSTED),
                 ('engine/mk/play_math.mk', 'PLAY_MATH_INCLUDE := -Iengine/numeric\n',
@@ -463,9 +470,10 @@ class Slice(unittest.TestCase):
         # of a source the flag it gives the Dreamcast object, and a line that gives a Dreamcast object -double=float
         # gives it to the slice's. a double is a float under -double=float, as under -fpu=single, and only R26 and
         # R32 fuse a product into a sum
-        own = ''.join(line for line in (ROOT / 'config/compilers.mk').read_text().splitlines(True)
+        own = ''.join(line for line in (ROOT / 'config/jp/compilers.mk').read_text().splitlines(True)
                       if line.startswith('own ='))
-        files = {'config/compilers.mk': 'GAME := -cpu=sh4 -fpu=single\nSDK := -cpu=sh4\nPATCHED_C := src/main.c\n'
+        files = {'config/jp/compilers.mk': 'GAME_RELEASE := R32\nSDK_RELEASE := R10\nRUNTIME_RELEASE := R32\n'
+                                        'GAME := -cpu=sh4 -fpu=single\nSDK := -cpu=sh4\nPATCHED_C := src/main.c\n'
                                         'KAMUI_C := sdk/ninja/njSin.c\n' + own +
                                         '$(call own,modules/mod/a,-aggressive=2)\n'
                                         'build/src/main.obj build/dc/src/main.o: SDK += -double=float -size\n'}
@@ -535,16 +543,30 @@ class Slice(unittest.TestCase):
                                                         'src/system/loader.h')])
         self.assertEqual(after, self.fresh(files, gone=('src/shared.h', 'src/unread.h', 'src/main.h')))
 
+    def test_leaves_each_file_under_the_copy_outside_the_roots_marks_py_writes(self):
+        # the directory NATIVE names may hold files no build wrote. Of the copy's directory, the build owns only the
+        # roots marks.py writes, src/, modules/ and events/: a file beside them stays, though the checkout holds none
+        # at its path, and a copy in them whose source left the tree still goes
+        kept = ('notes.h', 'notes/a.c')
+        root = self.built()
+        for path in kept:
+            (root / TREE / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / TREE / path).write_text('/* no source */\n')
+        (root / 'src/unread.h').unlink()
+        self.again(root)
+        self.assertEqual([path for path in kept if (root / TREE / path).is_file()], list(kept))
+        self.assertFalse((root / TREE / 'src/unread.h').exists())
+
     def test_links_a_program_again_once_a_source_leaves_it(self):
         # a.c and its header leave the tree and mod's table. What the slice built of a.c stays under its obj/, where
         # no link names it
         root, gone = self.built(), ('modules/mod/a.c', 'modules/mod/a.h')
         for path in gone:
             (root / path).unlink()
-        rows = ''.join(line for line in MODULE['config/mod/splits.txt'].splitlines(True) if 'a.c' not in line)
-        (root / 'config/mod/splits.txt').write_text(rows)
+        rows = ''.join(line for line in MODULE['config/jp/mod/splits.txt'].splitlines(True) if 'a.c' not in line)
+        (root / 'config/jp/mod/splits.txt').write_text(rows)
         self.again(root)
-        after, fresh = held(root), self.fresh({'config/mod/splits.txt': rows}, gone=gone)
+        after, fresh = held(root), self.fresh({'config/jp/mod/splits.txt': rows}, gone=gone)
         left = {f'{NATIVE}/obj/modules/mod/a.{suffix}' for suffix in ('d', 'i', 'll', 'o')}
         self.assertEqual(set(after) - set(fresh), left)
         self.assertEqual({path: text for path, text in after.items() if path not in left}, fresh)
@@ -792,6 +814,18 @@ class Pins(unittest.TestCase):
         (root / 'tools/vulkan/fetched.txt').unlink()
         self.again(root)
         self.assertEqual(asked(root), [DOWNLOADS[CORE][0]])
+
+    def test_writes_no_receipt_over_a_line_of_tools_sha256sums_out_of_form(self):
+        # tools/SHA256SUMS gives Vulkan's licence a line with a tab where two spaces belong, which the fetch takes
+        # and sha256sum -c passes over unless --strict. make writes no receipt and compiles nothing against
+        # Vulkan's headers
+        listed = pinned()['tools/SHA256SUMS'].replace(f'  {LICENSE}', f'\t{LICENSE}')
+        with sliced({**pinned(), 'tools/SHA256SUMS': listed}) as root:
+            status, output = play(root, goal=RASTER)
+            self.assertNotEqual(status, 0, output)
+            self.assertIn('1 line is improperly formatted', output)
+            self.assertFalse((root / 'tools/vulkan/fetched.txt').exists())
+            self.assertFalse((root / RASTER).exists())
 
     def test_fetches_llvm_mingw_again_once_its_sum_or_its_archive_changes_and_compiles_for_windows_again(self):
         # the front end's object for Windows waits on llvm-mingw's receipt: make fetches the archive, unpacks it and

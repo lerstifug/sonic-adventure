@@ -51,6 +51,7 @@ from operator import itemgetter
 from pathlib import Path
 
 from layout import BASIC, QUALIFIERS, STORAGE
+from regions import view
 from tool import content, fail
 
 # the compilers code() reads a file for, each of which compiles one side of
@@ -798,8 +799,11 @@ def code(path, compiler=None):
     non-matching side is empty, and for GCC each line on a matching side.
     Every conditional directive keeps its lines. No other conditional is
     resolved: its groups stay unless they lie on an emptied side. A compiler
-    other than SHC, GCC or None raises KeyError."""
-    text = content(path).decode(errors='replace')
+    other than SHC, GCC or None raises KeyError.
+
+    The text is the build's region's, as regions.view() gives it: each line
+    of another region's, and each test of REGION, is empty too."""
+    text = view(content(path).decode(errors='replace'), path)
     kept = blank(text, ('comment',))
     if compiler is None:
         return kept
@@ -883,16 +887,17 @@ def matches(pattern, text):
             yield match
 
 
-def included(path, texts, include=INCLUDED):
+def included(path, texts, include=INCLUDED, roots=INCLUDE_ROOTS):
     """Add to texts the text of the file at path and of each file it
     includes, transitively, where include matches an #include directive's
     line, as INCLUDED, the default, matches a header's.
 
     A quoted include is found in its includer's directory and then, as an
-    angle include is, in the first of INCLUDE_ROOTS that holds it, as the
-    compiler finds it with those for its -I directories. One found in none
-    is left out, as is an #include of a macro, which include doesn't match.
-    Conditionals aren't evaluated, so every #include counts.
+    angle include is, in the first of roots that holds it, as the compiler
+    finds it with those for its -I directories: INCLUDE_ROOTS by default.
+    One found in none is left out, as is an #include of a macro, which
+    include doesn't match. Conditionals aren't evaluated, so every #include
+    counts, but one in another region's lines, which regions.view() empties.
 
     texts holds each file once, by its path from the working directory with
     links and .. resolved, so that two spellings of a path read one file.
@@ -900,14 +905,14 @@ def included(path, texts, include=INCLUDED):
     key = Path(os.path.relpath(path.resolve()))
     if key in texts:
         return
-    texts[key] = content(path).decode(errors='replace')
-    for found in includes(path, texts[key], include):
-        included(found, texts, include)
+    texts[key] = view(content(path).decode(errors='replace'), path)
+    for found in includes(path, texts[key], include, roots):
+        included(found, texts, include, roots)
 
 
-def includes(path, text, include=INCLUDED):
+def includes(path, text, include=INCLUDED, roots=INCLUDE_ROOTS):
     """The files that text, the file at path's, includes, in its directives' order: for each #include whose line
-    include matches, the file that included()'s search finds, where it finds one."""
+    include matches, the file that included()'s search of roots finds, where it finds one."""
     kept = blank(text, ('comment',))
     for each in parse(text).directives:
         match = include.match(kept, kept.rfind('\n', 0, each.start) + 1) if each.name == 'include' else None
@@ -915,7 +920,7 @@ def includes(path, text, include=INCLUDED):
             continue
         # the character before the name opens the include, quoted or angle
         quoted = kept[match.start(1) - 1] == '"'
-        searched = ([path.parent] if quoted else []) + [Path(root) for root in INCLUDE_ROOTS]
+        searched = ([path.parent] if quoted else []) + [Path(root) for root in roots]
         for directory in searched:
             if (directory / match.group(1)).is_file():
                 yield directory / match.group(1)

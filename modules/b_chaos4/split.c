@@ -76,7 +76,11 @@ enum split_mode {
 #define SPLASH_Y 19.0F
 #define SPLASH_SPREAD 5.0F
 /* the drops a piece's landing throws up, and their size */
+#if REGION <= REGION_JAPAN
 #define SPLASH_DROPS 64
+#else
+#define SPLASH_DROPS 24
+#endif
 #define SPLASH_SIZE 1.5F
 /* a landing sets a piece's wobble's speed to WOBBLE_KICK in x and z, and to
  * -WOBBLE_KICK in y. each step the speed keeps WOBBLE_DAMP of itself, and
@@ -85,7 +89,11 @@ enum split_mode {
 #define WOBBLE_KICK 0.05F
 #define WOBBLE_DAMP 0.996F
 #define WOBBLE_SPRING 0.318F
+#if REGION <= REGION_JAPAN
 #define PIECE_DROPS 100 /* the drops each piece melts into */
+#else
+#define PIECE_DROPS 32 /* the drops each piece melts into */
+#endif
 #define PIECE_ATTACK 2 /* the attack level of a piece's shape */
 
 /* a drop flies out in a random direction at up to DROP_SPEED. its flow's
@@ -534,7 +542,18 @@ static void return_drop_draw(struct task *task)
     Angle ang;
     NJS_ARGB color;
 
+#ifdef NONMATCHING
+    /* the drop moves and then draws. a piece makes its drops on one step,
+     * so those a split frame's step 1 makes drew nothing on step 0, and the
+     * second picture's pass calls no callback of theirs. so the drop draws
+     * on step 1 too, where port.h's FRAME_DRAWS says, between
+     * present_untimed's begin and end. its sprite is the second picture's
+     * own, and stands for the one its task drew on step 0 */
+    if (FRAME_DRAWS()) {
+        present_untimed(TRUE);
+#else
     if (frame_step == 0) {
+#endif
         chaos4_material_reset();
         njPushMatrix(NULL);
         color.a = 0.75F;
@@ -559,6 +578,9 @@ static void return_drop_draw(struct task *task)
         njColorBlendingMode(NJD_DESTINATION_COLOR,
                             NJD_COLOR_BLENDING_BOTHSRCALPHA);
         njPopMatrix(1);
+#ifdef NONMATCHING
+        present_untimed(FALSE);
+#endif
     }
 }
 

@@ -390,7 +390,16 @@ static void twinkle_candle_flames_draw(struct task *task, NJS_POINT3 *first,
     int second_frame = CANDLE(work)->flame[0];
     int third_frame = CANDLE(work)->flame[1];
 
+#ifdef NONMATCHING
+    /* the flames step on before they draw, on every step. step 1 of a split
+     * frame draws them too, for the second picture, between
+     * present_untimed's begin and end. those sprites stand for the ones step
+     * 0 drew, so that picture shows the frames its own step reached */
+    if (FRAME_DRAWS()) {
+        present_untimed(TRUE);
+#else
     if (frame_step == 0) {
+#endif
         njSetConstantMaterial(&material);
         njColorBlendingMode(NJD_SOURCE_COLOR, NJD_COLOR_BLENDING_SRCALPHA);
         njColorBlendingMode(NJD_DESTINATION_COLOR, NJD_COLOR_BLENDING_ONE);
@@ -424,6 +433,9 @@ static void twinkle_candle_flames_draw(struct task *task, NJS_POINT3 *first,
                             NJD_COLOR_BLENDING_BOTHSRCALPHA);
         material.a = 1.0F;
         njSetConstantMaterial(&material);
+#ifdef NONMATCHING
+        present_untimed(FALSE);
+#endif
     }
 }
 
@@ -464,9 +476,39 @@ static void twinkle_candle_draw(struct task *task)
     njPopMatrix(1);
 }
 
+#if REGION <= REGION_JAPAN
 /* draw the stand and its candles, with three flames that start at random
  * frames and loop. the task's draw leaves the flames out, so they vanish while
  * the game is paused */
+#else
+/* draw the stand and its candles, with its three flames */
+static void twinkle_candle_1_draw(struct task *task)
+{
+    /* the flames' offsets from the stand */
+    NJS_POINT3 first = {3.5F, 16.0F, -6.0F};
+    NJS_POINT3 second = {7.0F, 18.0F, 0.0F};
+    NJS_POINT3 third = {3.5F, 16.0F, 6.0F};
+
+    twinkle_candle_draw(task);
+    twinkle_candle_flames_draw(task, &first, &second, &third);
+}
+
+/* as twinkle_candle_1_draw, with smaller flames */
+static void twinkle_candle_2_draw(struct task *task)
+{
+    /* the flames' offsets, lower and closer together than O CANDLE 1's */
+    NJS_POINT3 first = {3.0F, 11.5F, -5.0F};
+    NJS_POINT3 second = {5.0F, 13.0F, 0.0F};
+    NJS_POINT3 third = {3.0F, 11.5F, 5.0F};
+
+    twinkle_candle_draw(task);
+    twinkle_candle_flames_draw(task, &first, &second, &third);
+}
+
+/* draw the stand and its candles, with three flames that start at random
+ * frames and loop. the task's draw draws them too, so they stay while the game
+ * is paused */
+#endif
 void twinkle_candle_1_step(struct task *task)
 {
     struct task_work *work = task->work;
@@ -481,11 +523,13 @@ void twinkle_candle_1_step(struct task *task)
         CANDLE(work)->object = &twinkle_candle_1_object;
         twinkle_candle_draw(task);
     } else {
+#if REGION <= REGION_JAPAN
         /* the flames' offsets from the stand */
         NJS_POINT3 first = {3.5F, 16.0F, -6.0F};
         NJS_POINT3 second = {7.0F, 18.0F, 0.0F};
         NJS_POINT3 third = {3.5F, 16.0F, 6.0F};
 
+#endif
         switch (work->mode) {
         case SCENERY_INIT:
             work->mode = SCENERY_RUN;
@@ -496,7 +540,11 @@ void twinkle_candle_1_step(struct task *task)
             CANDLE(work)->flame[1] =
                 floorf(rand() * (FLAME_FRAMES * RAND_SCALE));
             CANDLE(work)->object = &twinkle_candle_1_object;
+#if REGION <= REGION_JAPAN
             task->draw = twinkle_candle_draw;
+#else
+            task->draw = twinkle_candle_1_draw;
+#endif
             task->destructor = twinkle_scenery_destroy;
             break;
         case SCENERY_RUN:
@@ -509,8 +557,12 @@ void twinkle_candle_1_step(struct task *task)
             if (++CANDLE(work)->flame[1] >= FLAME_FRAMES) {
                 CANDLE(work)->flame[1] = 0;
             }
+#if REGION <= REGION_JAPAN
             twinkle_candle_draw(task);
             twinkle_candle_flames_draw(task, &first, &second, &third);
+#else
+            twinkle_candle_1_draw(task);
+#endif
             break;
         }
     }
@@ -531,11 +583,13 @@ void twinkle_candle_2_step(struct task *task)
         CANDLE(work)->object = &twinkle_candle_2_object;
         twinkle_candle_draw(task);
     } else {
+#if REGION <= REGION_JAPAN
         /* the flames' offsets, lower and closer together than O CANDLE 1's */
         NJS_POINT3 first = {3.0F, 11.5F, -5.0F};
         NJS_POINT3 second = {5.0F, 13.0F, 0.0F};
         NJS_POINT3 third = {3.0F, 11.5F, 5.0F};
 
+#endif
         switch (work->mode) {
         case SCENERY_INIT:
             work->mode = SCENERY_RUN;
@@ -546,7 +600,11 @@ void twinkle_candle_2_step(struct task *task)
             CANDLE(work)->flame[1] =
                 floorf(rand() * (FLAME_FRAMES * RAND_SCALE));
             CANDLE(work)->object = &twinkle_candle_2_object;
+#if REGION <= REGION_JAPAN
             task->draw = twinkle_candle_draw;
+#else
+            task->draw = twinkle_candle_2_draw;
+#endif
             task->destructor = twinkle_scenery_destroy;
             break;
         case SCENERY_RUN:
@@ -559,8 +617,12 @@ void twinkle_candle_2_step(struct task *task)
             if (++CANDLE(work)->flame[1] >= FLAME_FRAMES) {
                 CANDLE(work)->flame[1] = 0;
             }
+#if REGION <= REGION_JAPAN
             twinkle_candle_draw(task);
             twinkle_candle_flames_draw(task, &first, &second, &third);
+#else
+            twinkle_candle_2_draw(task);
+#endif
             break;
         }
     }
@@ -580,19 +642,39 @@ static void twinkle_flag_draw(struct task *task)
         TURN_VIA(njRotateY, work->ang.y, ang);
         texture_set_stage();
         if (njDistanceP2P(&work->pos, &player_work[0]->pos) < FLAG_NEAR(work)) {
+#ifdef NONMATCHING
+            /* the frame steps on after the draw, on a frame's first step
+             * alone. the second picture's pass draws it half a step back,
+             * as port.h's HALFWAY_BACK says */
+            draw_shape_motion(
+                FLAG(work)->action->object, FLAG(work)->action->motion,
+                FLAG(work)->shape,
+                HALFWAY_BACK(FLAG(work)->frame, FLAG_SPEED(work)));
+#else
             draw_shape_motion(FLAG(work)->action->object,
                               FLAG(work)->action->motion, FLAG(work)->shape,
                               FLAG(work)->frame);
+#endif
         } else {
             draw_tree(FLAG(work)->action->object);
         }
         njPopMatrix(1);
+#if REGION <= REGION_JAPAN
         if (!edit_mode) {
             if ((FLAG(work)->frame += FLAG_SPEED(work)) >=
                 FLAG(work)->action->motion->nbFrame) {
                 FLAG(work)->frame = 0.0F;
             }
         }
+#else
+        /* the flag waves on only while the game runs */
+        if (!stage_paused() && !edit_mode) {
+            if ((FLAG(work)->frame += FLAG_SPEED(work)) >=
+                FLAG(work)->action->motion->nbFrame) {
+                FLAG(work)->frame = 0.0F;
+            }
+        }
+#endif
     }
 }
 
@@ -676,9 +758,19 @@ static void twinkle_flag_lamp_draw(struct task *task)
         TURN_VIA(njRotateY, work->ang.y, ang);
         texture_set_stage();
         if (njDistanceP2P(&work->pos, &player_work[0]->pos) < FLAG_NEAR(work)) {
+#ifdef NONMATCHING
+            /* the frame steps on after the draw, on a frame's first step
+             * alone. the second picture's pass draws it half a step back,
+             * as port.h's HALFWAY_BACK says */
+            draw_shape_motion(
+                FLAG(work)->action->object, FLAG(work)->action->motion,
+                FLAG(work)->shape,
+                HALFWAY_BACK(FLAG(work)->frame, FLAG_SPEED(work)));
+#else
             draw_shape_motion(FLAG(work)->action->object,
                               FLAG(work)->action->motion, FLAG(work)->shape,
                               FLAG(work)->frame);
+#endif
         } else {
             draw_tree(FLAG(work)->action->object);
         }
@@ -707,12 +799,22 @@ static void twinkle_flag_lamp_draw(struct task *task)
         draw_tree(glow);
         njPopMatrix(1);
         njPopMatrix(1);
+#if REGION <= REGION_JAPAN
         if (!edit_mode) {
             if ((FLAG(work)->frame += FLAG_SPEED(work)) >=
                 FLAG(work)->action->motion->nbFrame) {
                 FLAG(work)->frame = 0.0F;
             }
         }
+#else
+        /* the flag waves on only while the game runs */
+        if (!stage_paused() && !edit_mode) {
+            if ((FLAG(work)->frame += FLAG_SPEED(work)) >=
+                FLAG(work)->action->motion->nbFrame) {
+                FLAG(work)->frame = 0.0F;
+            }
+        }
+#endif
     }
 }
 

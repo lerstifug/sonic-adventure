@@ -1,7 +1,7 @@
 # make dc's compiler: GCC's and GNU as's flags, the pragmas GCC may ignore
 # and the contracts of abi functions. make reads it through dc.mk, make
 # dc's rules, for DC_GOALS alone, and no SHC object depends on it. SHC's
-# flags for a source, which GCC reads too, are config/compilers.mk's, and
+# flags for a source, which GCC reads too, are compilers.mk's, and
 # what the port links in place of what, config/dreamcast.mk's
 
 # GAS_CHECKS, which GNU as takes wherever it assembles: the .src files,
@@ -22,27 +22,29 @@ SH4ZAM_INCLUDE := tools/sh4zam/include
 # writes code for little-endian SH-4 under one FPU model: floats pass in FR4
 # on, where SHC's code and assembly take them, and double is float, as
 # -fpu=single and -double=float make it for SHC. Under SHC, an SDK source
-# with neither flag, and each of the five runtime members config/compilers.mk
+# with neither flag, and each of the five runtime members compilers.mk
 # builds without -fpu=single, keeps a 64-bit double. The five spell theirs
 # long double, 64 bits for both compilers. SH4ZAM's headers take its SH-4
 # back end, SHZ_SH4, whose sources dc.mk archives, only under a
 # single-precision FPU model, as this one is. No -D pins SHZ_BACKEND: a pin
 # would take that back end under any model
 GCC_TARGET := -ml -m4-single-only
-# GCC may compute a sine or cosine by FSCA and a reciprocal square root by
-# FSRRA, the SH-4's approximations, only under unsafe math, which no compile
-# takes: SH4ZAM's SHZ_FAST_MATH gives it to a function it marks. GCC_ABI
-# takes both, though neither changes a call or a layout
+# GCC emits FSCA and FSRRA under -ffast-math (which every game and SH4ZAM
+# compile takes, except GCC_UNFUSED's unfused.o), turning x / sqrtf(y) into
+# x * FSRRA(y) and letting SH4ZAM's radian sincos take GCC's builtins.
+# GCC_ABI takes both, though neither changes a call or a layout
 GCC_TARGET += -mfsca -mfsrra
 # GCC reads the C as C17 with GNU's extensions: sg_xpt.h's enum bool doesn't
 # parse as C23
 GCC_TARGET += -std=gnu17
-# GCC's own headers need no C library's, and GCC takes no library function
-# for a builtin, so it folds no call of one. Its code may still call memcpy,
-# memmove, memset or memcmp where the C doesn't: GCC requires those of a
-# freestanding environment. SH4ZAM's headers include no threads.h, which
-# neither the SDK nor GCC's own headers hold, and its one thread-local, the
-# software back end's XMTRX, isn't built
+# GCC's own headers need no C library's, and GCC takes no library function's
+# name for a builtin of its own, so a call by such a name alone stays a call.
+# A header may still name a builtin, as sdk/include/mathf.h's sqrtf does,
+# and the link-time compile may fold a body it sees. GCC's code may still
+# call memcpy, memmove, memset or memcmp where the C doesn't: GCC requires
+# those of a freestanding environment. SH4ZAM's headers include no
+# threads.h, which neither the SDK nor GCC's own headers hold, and its one
+# thread-local, the software back end's XMTRX, isn't built
 GCC_TARGET += -ffreestanding
 # GCC reads no host header: the route's include directories come first, as
 # SHC searches them, then SH4ZAM's, which the non-matching code includes,
@@ -55,27 +57,38 @@ GCC_TARGET += -ffreestanding
 GCC_TARGET += -nostdinc -isystem $(SH4ZAM_INCLUDE) -idirafter $(SH_ELF)/lib/gcc/sh-elf/*/include
 GCC_TARGET += $(GAS_CHECKS:%=-Wa,%)
 # Each object keeps GCC's debugging information, DWARF, which writes no byte
-# of the code or data: the final ELFs keep it for a debugger, and make dc
-# reads each declaration's type from it
+# of the code or data. make dc reads each declaration's type from it, and
+# the final ELFs keep it for a debugger, of each object that keeps its own
+# code: GCC_LTO_LINK's code, in the others' place, holds none
 GCC_TARGET += -g
-# DWARF names the checkout's directory as ., so no object, nor an ELF that
-# links it, holds the checkout's path; a GCC outside the checkout still
-# names its own include directory. The preprocessed source names no working
-# directory either, so it holds no path of the checkout's
+# DWARF names the checkout's directory, CURDIR, as ., so no object, nor an
+# ELF that links it, holds the checkout's path, but where a symlink led to
+# the checkout: GCC takes the compile's directory from PWD, which a shell
+# keeps as the path that led to it. A GCC outside the checkout still names
+# its own include directory. The preprocessed source names no working
+# directory either, and names each file by its path from the checkout, but
+# GCC's own headers, by SH_ELF's
 GCC_TARGET += $(call quoted,-fdebug-prefix-map=$(CURDIR)=.) -fno-working-directory
 # make dc builds the non-matching code for the Dreamcast: it defines both
-# switches a guard tests (PORTS.md#switches)
-GCC_TARGET += -DNONMATCHING -DDREAMCAST
-# The seven-term arctangent keeps a stick heading within one Ninja angle unit.
+# switches a guard tests (PORTS.md#switches), and the build's region and
+# each region's macro, as SHC's builds do (TOOLCHAIN.md#regions)
+GCC_TARGET += -DNONMATCHING -DDREAMCAST $(REGION_CPP)
+# SH4ZAM's arctangent of seven terms, which the runtime's atan2f runs, lies
+# within 1.0e-6 radians of atan2's, a hundredth of a Ninja angle unit
 GCC_TARGET += -DSHZ_ATAN2F_TERMS=7
+# SH4ZAM's dots and squared lengths run FIPR, by a toggle its header calls
+# private. By default they multiply and add in C: built so, GCC's warning of
+# an uninitialized read fails src/collision/ground.c's compile, and past it
+# make dc-order moves two warm rows and 1ST_READ's .text takes 12,544 bytes
+# more, ending 2,192 bytes short of .rodata's page, and the .text of 27
+# overlays changes, 1,344 bytes more in all (PORTS.md#sh4zam-and-the-runtime)
+GCC_TARGET += -DSHZ_SH4_DOT_FIPR
 # The shipping build defines NDEBUG, so assert checks nothing, as SH4ZAM's
 # documentation asks of a release build: its copies assert their arguments'
-# alignment and size. The tree's own assertions are three, each that a
-# matrix a caller hands SH4ZAM lies on 8 bytes: sdk/include/ninja_zam.h's of
-# njTranslate and njCalcPoint, and engine/dc/ninja/njCalcVector.c's.
-# sdk/include/assert.h alone reads NDEBUG, for those and for SH4ZAM's. No
-# goal builds without it: a build with this line taken out checks them all,
-# and a false assertion then traps, as assert.h says
+# alignment and size. sdk/include/assert.h alone reads NDEBUG, for SH4ZAM's
+# assertions and the tree's own. No goal builds without it: a build with
+# this line taken out checks them all, and a false assertion then traps, as
+# assert.h says
 GCC_TARGET += -DNDEBUG
 # GCC_ZEROS_IN_DATA, which each C object make dc compiles takes, keeps an
 # object initialized to zero in .data, as SHC keeps it in D, so the file a
@@ -90,35 +103,14 @@ GCC_AS_SHC := -fno-strict-aliasing
 GCC_AS_SHC += -fno-delete-null-pointer-checks
 # Signed addition, subtraction and multiplication wrap, as SHC's do
 GCC_AS_SHC += -fwrapv
-# sqrtf is FSQRT alone, with no call on its error path
-GCC_AS_SHC += -fno-math-errno
-# GCC leaves inexact float arithmetic to run time, where the console rounds
-# it toward zero, as SHC's folding does and GCC's folding to nearest
-# wouldn't. GCC calls the option experimental, so tests/test_floats.py
-# holds GCC 16.2 to it for each operation of constants the tree's code
-# holds. GCC must still fold each static initializer. make dc's float
-# pass, tools/floats.py, gives each decimal floating constant on the tree's
-# lines SHC's value, folds by SHC's rules each static initializer there
-# that holds a floating constant, names a floating type or initializes a
-# floating object, and fails where it can't, as its docstrings say
-GCC_AS_SHC += -frounding-math
-# A product rounds before a sum takes it, as R10's code rounds it at every
-# site, njDistancePL2PL's FMUL, FMUL, FSUB at 0x8c62268c in 1ST_READ.BIN
-# among them, whose @bug arm's FDIVs give the image's infinity or NaN only
-# while each product rounds before the subtract. R26 and R32 fuse a product
-# into an FMAC where a sum adds it, as in a*b+c, c+a*b, x += a*b, a dot
-# product or a*b-0.5F, whose constant they add negated, but not where it
-# subtracts the product or from it: the rule tools/float_fuse.py gives, which
-# probes bear out and some of SHC's FMACs part from. The gcc macro in dc.mk
-# gives an object R26 or R32 builds -ffp-contract=on after this, which fuses
-# a product into a sum within one expression. So GCC fuses splash_step's sum
-# as R32's FMAC at 0x8c049742 in 1ST_READ.BIN does, which takes speed.y from
-# modules/stg07/slide.c's 0.2F, 0x3e4ccccc, to the image's 0x3e560d5e at the
-# sixth step, where an FMUL and an FADD give 0x3e560d5d. Under on, GCC fuses
-# where a sum subtracts too, as FNEG and FMAC, so make dc's float pass
-# wraps each product the rule leaves unfused, and writes a += that GCC
-# wouldn't fuse as an addition it does (PORTS.md#floats)
-GCC_AS_SHC += -ffp-contract=off
+# Dreamcast game C compiles with stock GCC -ffast-math -ffp-contract=fast
+# -mno-ieee, matching libsh4zam.a. Negated float compares such as !(a > b)
+# compile to a single FCMP/GT with no __unordsf2 call, and FMAC fuses
+# products into sums except in GCC_UNFUSED objects and shz_opaquef sites.
+# NaN, infinity, and -0.0F checks inspect IEEE-754 bit patterns through
+# sdk/include/float_bits.h. An image's content still runs tools/floats.py so
+# its bytes match the retail disc (dc.mk's gcc)
+GCC_AS_SHC += -ffast-math -ffp-contract=fast -mno-ieee
 # GCC_LAYOUT, how the tree's objects lay out what they hold, as its C and its
 # tools read it. Each function starts a section of its own, at offset 0, so a
 # branch to it from the inline assembly's P lands on it: GNU as relocates a
@@ -166,51 +158,66 @@ GCC_HOT += sdk/ninja/njkm.c
 # And the SH4ZAM bodies make dc compiles in place of Ninja's matrix and
 # vector assembly
 GCC_HOT += sdk/ninja/nj%Matrix.c sdk/ninja/njTranslate% sdk/ninja/njRotate% sdk/ninja/njScale% sdk/ninja/njCalc%
-GCC_HOT += engine/dc/ninja/%
+GCC_HOT += engine/dc/ninja/% engine/dc/turn.c engine/dc/xmtrx.c
 # Ninja's primitive draws and their near clip: 1.6%, Speed Highway
 GCC_HOT += sdk/ninja/njDraw% sdk/ninja/njNearClipping%
 # The game's motion and pose walks, per node: 3.1%, Chaos 0
 GCC_HOT += src/draw/action.c src/draw/pose.c
-# Collision's sweeps and searches: 6.9%, Station Square
+# Collision's sweeps and searches: 6.9%, Station Square; and the SH4ZAM
+# replacements for collision meshes and vector/angle/color math
 GCC_HOT += src/collision/polygon.c src/collision/world.c src/collision/collision.c
+GCC_HOT += engine/dc/mesh.c engine/dc/math.c
 # The placement walk: 3.0%, Speed Highway
 GCC_HOT += src/object/placement.c
 # Path sampling: 2.1%, Station Square
 GCC_HOT += src/path/path.c
 # ADX's audio decode: 2.3%, Station Square
 GCC_HOT += sdk/sofdec/adx_dcda.c
-# The arctangent: 1.9%, Speed Highway
-GCC_HOT += sdk/runtime/_i_atans.c
-# The rest of the math runtime the game calls a step, fmod, the arcsine, the
-# arccosine and the arctangent of a quotient, and memcpy, whose helpers -O2
-# inlines: 0.8% added at -Os, Emerald Coast
-GCC_HOT += sdk/runtime/_i_fmds.c sdk/runtime/_i_asins.c sdk/runtime/acosf.c sdk/runtime/_i_atn2s.c \
-	sdk/runtime/memcpy.c
+# The arctangent, SH4ZAM's in atan2f.c: the runtime's took 1.9%, Speed
+# Highway
+GCC_HOT += sdk/runtime/atan2f.c
+# The arcsine and the arccosine, SH4ZAM's in asinf.c and acosf.c, and
+# memcpy, whose helpers -O2 inlines: with the runtime's arctangent helpers,
+# 0.8% added at -Os, Emerald Coast
+GCC_HOT += sdk/runtime/asinf.c sdk/runtime/acosf.c sdk/runtime/memcpy.c
 # The player's step and welds, the camera, the rings' attraction, and
 # util.c's sphere tests: 0.3% added at -Os, Emerald Coast
 GCC_HOT += src/player/player.c src/camera/camera.c src/object/ring.c src/system/util.c
-# The arctangent's and sine's series, the VMU screen's pack and unpack, and
-# Emerald Coast's footprints, which -O2 inlines or unrolls: 0.4% added at
-# -Os, Emerald Coast
-GCC_HOT += sdk/runtime/_a_atans.c sdk/runtime/_a_sins.c src/vmu/draw.c modules/stg01/footprints.c
+# Path-curve hot paths (expanded after the four-file measurement above)
+GCC_HOT += src/path/curve.c src/path/steps.c
+# The sine's series, the VMU screen's pack and unpack, and Emerald Coast's
+# footprints, which -O2 inlines or unrolls: with the runtime's arctangent
+# series, 0.4% added at -Os, Emerald Coast
+GCC_HOT += sdk/runtime/_a_sins.c src/vmu/draw.c modules/stg01/footprints.c
 # GCC_OPTIMIZE, a source's level: -O2 for GCC_HOT's, -Os for the rest, whose
 # smaller code is the images' room in retail's memory map. Where SHC takes
-# -optimize=0, GCC takes -O0 after either, which compiles each statement in
-# the C's order and keeps every loop
+# -optimize=0, GCC takes -O0 after either unless GCC_IGNORE_SHC_O0 names the
+# source
 GCC_OPTIMIZE = $(if $(filter $(GCC_HOT),$<),-O2,-Os)
+# Sources whose SHC flags carry -optimize=0 for matching builds alone (no
+# setjmp or non-volatile MMIO spinloop): compile at GCC_OPTIMIZE rather than
+# inheriting SHC's -O0. pdmain.c's pdExecPeripheralServer runs every frame
+# (pure Maple packet unpacking; US/EU already optimize it)
+GCC_IGNORE_SHC_O0 := sdk/shinobi/pdmain.c
 # GCCFLAGS, GCC's flags for the tree's C. dc.mk's gcc_flags follows them
-# with -O0 and -ffp-contract=on where a source's SHC flags and release call
-# for them. A source of config/dreamcast.mk's, which no SHC builds, takes
-# them too: it reads and writes the game's structures, in their layout
+# with -O0 where a source's SHC flags call for it. A source of
+# config/dreamcast.mk's, which no SHC builds, takes them too: it reads and
+# writes the game's structures, in their layout. Two kinds of object take
+# them: game C, whose objects join each image's link-time compile but those
+# GCC_LTO names below, and each image's content, data whose floats the
+# float pass gives SHC's values. SH4ZAM's archive is a third kind, under
+# flags of its own
 GCCFLAGS = $(GCC_TARGET) $(GCC_OPTIMIZE) $(GCC_ZEROS_IN_DATA) $(GCC_AS_SHC) $(GCC_LAYOUT) $(GCC_WARNINGS)
-# GCC_SH4ZAM_FLAGS, SH4ZAM's library's flags, which take neither of the
-# tree's sets: SHC never compiled the library, and its types keep the layout
-# their headers declare, in its objects without -fpack-struct=4 as in the
-# game's under it. A warning on its sources' lines fails as on a game
-# source's. Its C, complex and matrix math, compiles at -O2, as the hot
-# set's does
-GCC_SH4ZAM_FLAGS := $(GCC_TARGET) -O2 $(GCC_ZEROS_IN_DATA) $(GCC_WARNINGS)
+# GCC_SH4ZAM_FLAGS, SH4ZAM's archive's flags: compiled at -O2 with the same
+# -ffast-math -ffp-contract=fast -mno-ieee float flags as game C, while
+# keeping SH4ZAM's native struct layout without -fpack-struct=4.
+GCC_SH4ZAM_FLAGS := $(GCC_TARGET) -O2 $(GCC_ZEROS_IN_DATA) -ffast-math -ffp-contract=fast -mno-ieee $(GCC_WARNINGS)
 build/dc/sh4zam/%.o: private GCCFLAGS := $(GCC_SH4ZAM_FLAGS)
+# GCC_UNFUSED keeps exact separate FMUL + FSUB rounding outside LTO for
+# polygon_normal (engine/dc/unfused.c), so flat axis-aligned collision faces
+# keep an exact 0.0F normal component with 0 FMACs
+GCC_UNFUSED := -fno-fast-math -ffp-contract=off
+build/dc/engine/dc/unfused.o: private GCCFLAGS += $(GCC_UNFUSED)
 # GCC_LTO, which make dc's C objects take, but a source's split from its
 # inline assembly, whose P branches to its C by ld's file order, an image's
 # content, whose data keeps its source's order, and the object of a source
@@ -223,20 +230,24 @@ build/dc/sh4zam/%.o: private GCCFLAGS := $(GCC_SH4ZAM_FLAGS)
 # make dc-check's sums. GCC names the intermediate code's sections by a
 # random seed, which the object's path gives, so two builds write one object
 GCC_LTO = -flto -ffat-lto-objects -frandom-seed=$@
-# GCC_APART, the sources whose objects stay out of that compile all the
-# same: each defines a datum that another source declares with another
-# type. The C runtime's routines read its float constants as words, and
-# Shinobi's start reads its version so. Two objects hold that, and one
-# compile of both may not, so the compile fails on such a pair
-# (-Werror=lto-type-mismatch): the definer's object keeps its own code, and
-# no two such declarations meet
-GCC_APART := sdk/runtime/consts.c sdk/shinobi/_0sbver.c
-# GCC_LTO_LINK, that compile's flags. GCC keeps each function's level, its
-# float contraction, its delayed branches and SHC's semantics from its
-# object, and the target from every object, but takes these from the
-# compile's command line alone: one object for each object's code, each
-# function and each datum in a section of its own, so that a row of the
-# spec places what it placed of the object, and the zeros in data, as
+# GCC_APART, the C sources, as a compile reads them, whose objects stay out
+# of that compile all the same: each defines a datum that another source
+# declares with another type. The C runtime's routines read its float
+# constants as words, and Shinobi's start reads its version so. Two objects
+# hold that, and one compile of both may not, so the compile fails on such a
+# pair (-Werror=lto-type-mismatch): the definer's object keeps its own code,
+# and no two such declarations meet
+GCC_APART := sdk/runtime/consts.c sdk/shinobi/_0sbver.c engine/dc/unfused.c
+# GCC_LTO_LINK, that compile's flags. The intermediate code carries options
+# of each object's compile, a function's level and delayed branches among
+# them, which GCC merges by its own rules where objects differ, and which a
+# flag on this line may override. Inlining across objects puts one object's
+# code in another's function. So the image's code is promised no object's
+# own flags, its float contraction among them: an expression that must keep
+# its own flags lies in an object this compile doesn't take. GCC takes
+# these from the command line alone: one object for each object's code,
+# each function and each datum in a section of its own, so that a row of
+# the spec places what it placed of the object, and the zeros in data, as
 # GCC_ZEROS_IN_DATA keeps them. The level gives the whole program's passes,
 # as inlining across objects, and eight compiles run at once. The code
 # holds no DWARF: tools/decls.py reads each object's.
@@ -244,12 +255,11 @@ GCC_APART := sdk/runtime/consts.c sdk/shinobi/_0sbver.c
 # GCC also runs passes over the whole program, and one of them folds
 # arithmetic: where a function passes on an argument times a constant and
 # every caller gives it a constant, GCC computes the product as it
-# compiles. The line takes GCC_AS_SHC, so that those passes run under SHC's
-# semantics whichever options GCC carries to them from the objects: its
-# -frounding-math leaves a product that rounds to run time, and
-# tests/test_floats.py holds GCC to that. The line's -m options are
-# GCC_TARGET's, so the code is for the target each object's is. GNU as
-# assembles the code under GAS_CHECKS, as it assembles each object's.
+# compiles. The line takes GCC_AS_SHC, so that those passes run under the
+# flags each game object's compile takes. The line's -m options are
+# GCC_TARGET's, so the code is for the target each object's is, and
+# GCC_AS_SHC's -mno-ieee. GNU as assembles the code under GAS_CHECKS, as
+# it assembles each object's.
 # -fuse-linker-plugin fails the compile in a toolchain that holds no plugin
 # for the linker, through which the linker tells GCC which names the other
 # inputs take. -Werror fails it on a warning of GCC's, as GCC_WARNINGS fails
@@ -257,17 +267,24 @@ GCC_APART := sdk/runtime/consts.c sdk/shinobi/_0sbver.c
 # it runs prints
 GCC_LTO_LINK := $(filter -m%,$(GCC_TARGET)) -O2 -flto=8 -flto-partition=1to1 -fuse-linker-plugin \
 	-ffunction-sections -fdata-sections $(GCC_ZEROS_IN_DATA) $(GCC_AS_SHC) $(GAS_CHECKS:%=-Wa,%) -Werror -g0
+# Out-of-line implementations whose public names are inlined via macros in
+# sdk/include/ninja_zam.h
+build/dc/sdk/ninja/njAddVector.o build/dc/sdk/ninja/njCalcVector.o \
+build/dc/sdk/ninja/njRotateX.o build/dc/sdk/ninja/njRotateY.o \
+build/dc/sdk/ninja/njRotateZ.o build/dc/sdk/ninja/njSubVector.o \
+build/dc/sdk/ninja/njUnitMatrix.o: private GCCFLAGS += -DNINJA_ZAM_OUT_OF_LINE
 # GCC 16.2 fills a BF/S's slot in car_drive with the taken arm's
 # instruction, while the fall-through reads the register it writes
 build/dc/modules/adv00/traffic.o: private GCCFLAGS += -fno-delayed-branch
 # CONTRACTS names each of an object's @asm abi functions, and each inline
 # body that tools/tags.py --abi finds may not be call-safe, with how its GCC
 # callers meet its contract beside it, as PORTS.md#inline-assembly says.
-# No GCC code enters these: the hardware enters the two vector stubs,
-# which jump to the two masters, and the masters call the vector table's
-# handlers, syIntBrkRteRte among them. C copies the two stubs to VBR, and
-# stores only the masters' and syIntBrkRteRte's addresses. syIntMasterISR's
-# tag is open, so it takes no contract
+# No GCC code calls these: the hardware enters the two vector stubs, or
+# engine/dc/crash.c's entries jump to copies of them with each register as
+# the event left it. The stubs jump to the two masters, and the masters call
+# the vector table's handlers, syIntBrkRteRte among them. C copies the two
+# stubs to VBR, and stores only the masters' and syIntBrkRteRte's addresses.
+# syIntMasterISR's tag is open, so it takes no contract
 build/dc/sdk/shinobi/syIntIsr.o: CONTRACTS := syIntExpISRTop syIntISRTop syIntMasterISR_2 syIntBrkRteRte
 # An interrupt that asked for a switch returns to syFbrSwitchToFiber_ISR_START,
 # and the file's switches jump to save_context and patch_interrupt_return
@@ -330,6 +347,16 @@ build/dc/loader/sdk/gdfs.o: private GCCFLAGS += -fdata-sections
 # start, where the main loop reads it. SHC's #pragma section HEAD puts the
 # table in DHEAD
 build/dc/modules/summary/summary.o: private GCCFLAGS += -fdata-sections
+build/dc/modules/alertwnd/card_notice.o: private GCCFLAGS += -fdata-sections
+# Each variable njkm.c and njGlobal.c defines takes a section of its own, so
+# kernel.txt's data rows place only _nj_parameterkm_ and
+# _nj_current_matrix_ptr_ in the padded .bss opener rather than pulling all of
+# njGlobal.c's cold .bss along with them
+build/dc/sdk/ninja/njkm.o: private GCCFLAGS += -fdata-sections
+build/dc/sdk/ninja/njGlobal.o: private GCCFLAGS += -fdata-sections
+# Each variable task.c defines takes a section of its own, so only heap_arena's
+# section aligns to the 16 KB heap_arena asks, not task.c's other .bss
+build/dc/src/system/task.o: private GCCFLAGS += -fdata-sections
 # Each variable model.c defines takes a section of its own, so that only
 # draw_colors' section aligns to the 16 KB draw_colors asks, not all of
 # model.c's .bss. model.c, SA1's layer, includes the Dreamcast engine's

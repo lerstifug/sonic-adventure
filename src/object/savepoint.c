@@ -278,16 +278,26 @@ static void savepoint_draw(struct task *task)
 static struct savepoint *savepoint_alloc(void)
 {
     struct savepoint *savepoint;
+#if REGION > REGION_JAPAN
+    Uint8 *bytes;
+#endif
     int i;
 
     /* @hack redundant: the new record tested with nothing to do (TST R0,R0 at
      * 0x8c0689f6); assigned plainly, 17 of 23 words differ */
     if ((savepoint = heap_alloc(sizeof(*savepoint))) != NULL) {
     }
+#if REGION <= REGION_JAPAN
     /* NOLINTNEXTLINE(clang-diagnostic-sign-compare) */
     for (i = 0; i < sizeof(*savepoint); i++) {
         ((Uint8 *)savepoint)[i] = 0;
     }
+#else
+    bytes = (Uint8 *)savepoint;
+    for (i = 0; i < (int)sizeof(*savepoint); i++) {
+        bytes[i] = 0;
+    }
+#endif
     return savepoint;
 }
 
@@ -385,6 +395,16 @@ static void lamps_swing(struct task *task, struct task_work *work)
     Sint16 spin;
     Sint16 push;
 
+#ifdef NONMATCHING
+    /* the step draws the lamps, and then this swings them. a split frame is
+     * a frame of play shown as two pictures, and its second follows the
+     * frame's last step. the savepoint's lamps are children, so the pass
+     * gives its callback no earlier work or block, and it would draw the
+     * turn the next first picture shows. present_found keeps the turn each
+     * later step finds, so that the second picture draws the lamps as the
+     * last step's draw did */
+    present_found(&savepoint_current->ang, sizeof(savepoint_current->ang));
+#endif
     ang[0] = savepoint_current->ang.x;
     ang[1] = savepoint_current->ang.y;
     speed[0] = savepoint_current->speed.x;

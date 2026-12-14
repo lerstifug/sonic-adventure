@@ -12,6 +12,9 @@
 #include "object/placement.h"
 #include "player/player.h"
 #include "sound/sound.h"
+#if REGION > REGION_JAPAN
+#include "stage/stage.h"
+#endif
 #include "stg09/casino.h"
 #include "stg09/fan.h"
 #include "stg09/helpers.h"
@@ -190,6 +193,7 @@ static void fan_destroy(struct task *task)
     fan_bits_free(work);
 }
 
+#if REGION <= REGION_JAPAN
 static void fan_run(struct task *task)
 {
     struct task_work *work = task->work;
@@ -310,6 +314,131 @@ static void fan_run(struct task *task)
     }
     collision_register(work);
 }
+#else
+static void fan_run(struct task *task)
+{
+    struct task_work *work = task->work;
+    struct task_work *player;
+    Float lift;
+    Float gust;
+    /* @hack redundant: the gusts along x and z, which nothing reads, keep
+     * SHC's float work on the first and third random numbers. with each a
+     * bare rand() call, as Japan has it, the object no longer matches */
+    /* NOLINTBEGIN(clang-diagnostic-unused-but-set-variable) */
+    Float gust_x;
+    Float gust_z;
+    /* NOLINTEND(clang-diagnostic-unused-but-set-variable) */
+    NJS_POINT3 middle;
+
+    fan_draw(task);
+    if (!fan_reaches(work, &camera_work->pos, CAMERA_SCALE)) {
+        fan_bits_free(work);
+    }
+    if (fan_alone(work)) {
+        return;
+    }
+    if (placement_editing(task)) {
+        middle = work->pos;
+        middle.y += COLUMN_RISE;
+        njPrintC(EDITOR_LABEL_RIGHT(EDITOR_ROW_SCL_X), "->XZ Size");
+        njPrintC(EDITOR_LABEL_RIGHT(EDITOR_ROW_SCL_Y), "->Y Size");
+        njPrintC(EDITOR_LABEL_RIGHT(EDITOR_ROW_SCL_Z), "-> ID ");
+        casino_draw_cylinder(&middle, work->scl.x + COLUMN_MARGIN,
+                             work->scl.y + COLUMN_MARGIN);
+        return;
+    }
+    switch (work->mode) {
+    default:
+        if (IN_COLUMN(work, player)) {
+            SET_MODE(work, FAN_BLOWING);
+            /* @hack type: fan_blow_steps read as an Sint16, MOV.W at
+             * 0x0c919812. nothing writes fan_blow_steps, and its 1000 fits an
+             * Sint16. as an int, it is MOV.L, and 1 of 457 words differ */
+            work->timer =
+                (int)(rand() * (300.0F * RAND_SCALE)) + (Sint16)fan_blow_steps;
+        }
+        VARS(work)->strength -= fan_strength_up * fan_strength_down;
+        if (VARS(work)->strength < 0.0F) {
+            VARS(work)->strength = 0.0F;
+        }
+        break;
+    case FAN_RESTING:
+        if (--TASK_TIMER(work) <= 0) {
+            SET_MODE(work, FAN_WAITING);
+        }
+        VARS(work)->strength -= fan_strength_up * fan_strength_down;
+        if (VARS(work)->strength < 0.0F) {
+            VARS(work)->strength = 0.0F;
+        }
+        break;
+    case FAN_BLOWING:
+        sound_play_at_for(SE_BLOW, (int)work, 1, 0, work->pos.x, work->pos.y,
+                          work->pos.z, 30);
+        if (IN_COLUMN(work, player)) {
+            VARS(work)->strength += fan_strength_up;
+            if (VARS(work)->strength >= fan_strength_max) {
+                VARS(work)->strength = fan_strength_max;
+            }
+            if (--TASK_TIMER(work) <= 0) {
+                SET_MODE(work, FAN_RESTING);
+                /* @hack type: fan_rest_steps read as an Sint16, MOV.W at
+                 * 0x0c91995c. nothing writes fan_rest_steps, and its 120 fits
+                 * an Sint16. as an int, 1 of 457 words differ */
+                work->timer = (int)(rand() * (150.0F * RAND_SCALE)) +
+                              (Sint16)fan_rest_steps;
+            }
+        } else {
+            SET_MODE(work, FAN_RESTING);
+            /* @hack type: fan_rest_steps read as an Sint16, MOV.W at
+             * 0x0c9199b4. nothing writes fan_rest_steps, and its 120 fits an
+             * Sint16. as an int, 1 of 457 words differ */
+            work->timer =
+                (int)(rand() * (300.0F * RAND_SCALE)) + (Sint16)fan_rest_steps;
+        }
+        break;
+    }
+    work->ang.y += (Angle)(VARS(work)->strength * ANGLE_PER_DEGREE);
+    if (IN_COLUMN(work, player) && VARS(work)->strength > 0.0F) {
+        lift = VARS(work)->strength / fan_strength_max * fan_lift;
+        if (rand() * RAND_SCALE <= fan_gust_chance) {
+            /* a gust is drawn along x, y and z, and only the one along y is
+             * used */
+            gust_x = ((rand() * RAND_SCALE) - 0.5F) * fan_gust * 2.0F;
+            gust = ((rand() * RAND_SCALE) - 0.5F) * fan_gust * 2.0F;
+            gust_z = ((rand() * RAND_SCALE) - 0.5F) * fan_gust * 2.0F;
+            lift += gust;
+        }
+        /* the updraft pushes only on even counts of time_steps (Japan 1.007
+         * tests frame_step) */
+        if (!(time_steps & 1)) {
+            if ((player = player_work[0]) &&
+                fan_reaches(work, &player->pos, 1.0F)) {
+                player_updraft(0, 0.0F, lift * 2.0F, 0.0F);
+            }
+            if ((player = player_work[1]) &&
+                fan_reaches(work, &player->pos, 1.0F)) {
+                player_updraft(1, 0.0F, lift * 2.0F, 0.0F);
+            }
+            if (fan_reaches(work, &camera_work->pos, CAMERA_SCALE)) {
+                fan_bits_make(work);
+                fan_bits_move(lift * 2.0F, work);
+            }
+        }
+        sound_play_for(SE_LIFT, (int)work, 1, 0, 30);
+    } else if (!(time_steps & 1) &&
+               fan_reaches(work, &camera_work->pos, CAMERA_SCALE)) {
+        fan_bits_make(work);
+        fan_bits_move(0.0F, work);
+    }
+    if (NUMBER(work) < FAN_NUMBERS) {
+        /* @hack spelling: the flag picked as 0 or 1, which SHC branches for
+         * (CMP/EQ #1,R0 at 0x0c919b66). as mode != FAN_BLOWING, 15 of 457
+         * words differ */
+        fans_idle[NUMBER(work)] = work->mode == FAN_BLOWING ? 0 : 1;
+    }
+    collision_register(work);
+}
+#endif
 
 static void fan_draw(struct task *task)
 {
@@ -401,6 +530,20 @@ static void fan_bits_free(struct task_work *work)
         VARS(work)->bits = NULL;
     }
 }
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+
+/* whether (x, z) lies more than reach from the y axis, as the shipped
+ * njSqrt((x * x) + (z * z)) > reach finds it, with no root. a root is 0 or
+ * more, so it lies past a reach below 0. past 0, the squares keep the order,
+ * but for a rounding where the distance meets the reach. a NaN reach fails
+ * both tests */
+static inline Bool fan_bit_beyond(Float x, Float z, Float reach)
+{
+    return reach < 0.0F || (x * x) + (z * z) > reach * reach;
+}
+#endif
+#endif
 
 /* move each bit a step, lifted by lift, and swirl the bits on. returns the
  * bits at least 1 up, which no caller reads */
@@ -421,8 +564,21 @@ static int fan_bits_move(Float lift, struct task_work *work)
         bit = &VARS(work)->bits[i];
         x = bit->pos.x;
         z = bit->pos.z;
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+        /* the column's reach, scl.x + BIT_REACH, may lie below 0, which
+         * fan_bit_beyond takes as the shipped test does. it takes no root,
+         * where the shipped test takes one for each bit each step */
+        if (bit->pos.y > work->scl.y + BIT_TOP ||
+            fan_bit_beyond(x, z, work->scl.x + BIT_REACH)) {
+#else
         if (bit->pos.y > work->scl.y + BIT_TOP ||
             njSqrt((x * x) + (z * z)) > work->scl.x + BIT_REACH) {
+#endif
+#else
+        if (bit->pos.y > work->scl.y + BIT_TOP ||
+            njSqrt((x * x) + (z * z)) > work->scl.x + BIT_REACH) {
+#endif
             fan_bit_place(bit, work);
         } else {
             {
@@ -506,10 +662,29 @@ static void fan_bits_draw(struct task_work *work)
     while (count--) {
         scale = bit->scale;
         njTranslateV(NULL, &bit->pos);
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+        /* SH4ZAM's fused turn, zam_turn_zxy, turns XMTRX by the three
+         * angles in the shipped order at once, and skips the turn where all
+         * three are 0. one 0 among others turns by 0, which XMTRX, the
+         * view's finite matrix moved to the bit, takes as no turn. it flips
+         * FPSCR.FR, as njRotateXYZ does, in a task's draw, which no Kamui
+         * callback runs, and matrix_load_parent loads the next bit's XMTRX
+         * afresh. the scale runs inline. the bits are only drawn */
+        zam_turn_zxy(bit->ang.z, bit->ang.x, bit->ang.y);
+        zam_njScale(NULL, scale, scale, scale);
+#else
         TURN(njRotateZ, bit->ang.z);
         TURN(njRotateX, bit->ang.x);
         TURN(njRotateY, bit->ang.y);
         njScale(NULL, scale, scale, scale);
+#endif
+#else
+        TURN(njRotateZ, bit->ang.z);
+        TURN(njRotateX, bit->ang.x);
+        TURN(njRotateY, bit->ang.y);
+        njScale(NULL, scale, scale, scale);
+#endif
         draw_model(model);
         matrix_load_parent();
         bit++;

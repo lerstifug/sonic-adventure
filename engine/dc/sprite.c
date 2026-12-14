@@ -16,6 +16,7 @@
  * vertices would arrive ahead of their header. so attr must hold
  * NJD_SPRITE_ALPHA, as each of the game's calls does. sprite.src's
  * sprite_draw_3d sends the vertices ahead of the header too */
+#include <assert.h>
 #include <kamui.h>
 #include <ninja.h>
 #include <sg_xpt.h>
@@ -39,6 +40,9 @@ static Float sprite_depth;
 
 void sprite_set_depth(Float depth)
 {
+    /* sa1/sprite.h's sprite_send_facing_at takes a facing sprite's own z to
+     * lie past the near clip where the sum does */
+    assert(!(depth > 0.0F));
     sprite_depth = depth;
 }
 
@@ -74,8 +78,14 @@ void sprite_draw_3d(NJS_SPRITE *sprite, Int entry, Uint32 attr)
     if (!FRAME_DRAWS()) {
         return;
     }
-    present_untimed(TRUE);
-    present_record(PRESENT_SPRITE, sprite, 0, entry, 0.0F, attr);
+    /* the opaque list would take the vertices ahead of the header */
+    assert(attr & NJD_SPRITE_ALPHA);
+    if (frame_step == 1) {
+        present_untimed(TRUE);
+    }
+    if (present_record_models) {
+        present_record(PRESENT_SPRITE, sprite, 0, entry, 0.0F, attr);
+    }
     njGetkmPointer();
     list = (Uint32)(attr & NJD_SPRITE_ALPHA ? _nj_parameterkm_.trans_polygon
                                             : _nj_parameterkm_.opaque_polygon);
@@ -98,5 +108,7 @@ void sprite_draw_3d(NJS_SPRITE *sprite, Int entry, Uint32 attr)
         njEndVertex((Uint32 *)end);
     }
     njSetkmPointer();
-    present_untimed(FALSE);
+    if (frame_step == 1) {
+        present_untimed(FALSE);
+    }
 }

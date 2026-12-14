@@ -15,6 +15,9 @@
 #include "stg07/obj_ruin_textures.h"
 #include "stg07/ruin.h"
 #include "stg07/textures.h"
+#ifdef NONMATCHING
+#include "system/frame.h"
+#endif
 #include "system/task.h"
 #include "system/texture.h"
 #include "system/util.h"
@@ -195,6 +198,15 @@ static void ruin_sky_run(struct task *task)
  * either of two places, the back stays black instead */
 static void ruin_sky_draw(struct task *task)
 {
+#ifdef NONMATCHING
+    /* an act that changes on a frame's last step leaves the sky at act 0's
+     * light, which sets the light and the fog and starts the act's textures'
+     * task. the second picture's pass calls this as the frame left the sky,
+     * so it draws only a drawing mode */
+    if (frame_redrawing && task->work->mode % SKY_MODES != SKY_DRAW) {
+        return;
+    }
+#endif
     draw_control_save();
     draw_control_set(NJD_CONTROL_3D_NO_CLIP_CHECK);
     draw_control_clear(NJD_CONTROL_3D_DEPTH_QUEUE);
@@ -291,6 +303,7 @@ static void ruin_sky_draw(struct task *task)
 
 /* release BG_RUIN's textures while the mode is act 1's SKY_DRAW or
  * SKY_RESET */
+#if REGION <= REGION_JAPAN
 static void ruin_sky_destroy(struct task *task)
 {
     switch (task->work->mode) {
@@ -318,3 +331,33 @@ static void ruin_sky_destroy(struct task *task)
     /* NOLINTNEXTLINE(readability-redundant-control-flow) */
     return;
 }
+#else
+static void ruin_sky_destroy(struct task *task)
+{
+    switch (task->work->mode) {
+    /* @hack redundant: the cases with only a break, every mode's but act 1's
+     * SKY_DRAW and SKY_RESET. SHC tests each of modes 0 to 3 and 6 to 8 with a
+     * CMP/EQ and a BT to the exit (0x0c90c064 to 0x0c90c086); without them,
+     * 26 of 28 words differ */
+    case SKY_MODE(0, SKY_DRAW):
+    case SKY_MODE(0, SKY_RESET):
+        break;
+    case SKY_MODE(1, SKY_DRAW):
+    case SKY_MODE(1, SKY_RESET):
+        njReleaseTexture(&bg_ruin_texlist);
+        break;
+    case SKY_MODE(2, SKY_DRAW):
+    case SKY_MODE(2, SKY_RESET):
+        break;
+    case SKY_MODE(0, SKY_LIGHT):
+    case SKY_MODE(1, SKY_LIGHT):
+    case SKY_MODE(2, SKY_LIGHT):
+        break;
+    }
+    /* @hack redundant: a return where the function returns anyway, which gives
+     * a mode no case names an RTS of its own (0x0c90c088). without it, 1 of 28
+     * words differs */
+    /* NOLINTNEXTLINE(readability-redundant-control-flow) */
+    return;
+}
+#endif

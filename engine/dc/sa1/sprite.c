@@ -7,6 +7,7 @@
 #include <kamui.h>
 #include <ninja.h>
 #include <sg_xpt.h>
+#include <sh4zam/shz_scalar.h>
 #include <sh4zam/shz_xmtrx.h>
 
 #include "sa1/sprite.h"
@@ -46,7 +47,8 @@ struct sprite_clip {
 /* send the triangle of corners as the points order names, from sq on, and
  * return the vertex past the last. views holds the corners' places in the
  * view. of four points p1 to p4, p3 waits to end the strip, so the strip goes
- * p1, p2, p4, p3 */
+ * p1, p2, p4, p3. a crossing's numbers move from its side's start toward its
+ * end by SH4ZAM's shz_lerpf, t * (b - a) + a, the shipped product and sum */
 static struct sprite_vertex *
 sprite_clip_triangle(struct sprite_vertex *sq, Uint32 order,
                      const struct sprite_corner corners[3],
@@ -64,17 +66,16 @@ sprite_clip_triangle(struct sprite_vertex *sq, Uint32 order,
 
         if (order & CLIP_CROSSING(side)) {
             struct sprite_corner *crossing = &points[count++];
-            Float t = (clip->near - start->z) / (end->z - start->z);
+            Float t = shz_divf_fsrra(shz_fabsf(clip->near - start->z),
+                                     end->z - start->z);
 
             crossing->x =
-                ((((end->x - start->x) * t) + start->x) * clip->scale_x) +
-                clip->cx;
+                (shz_lerpf(start->x, end->x, t) * clip->scale_x) + clip->cx;
             crossing->y =
-                ((((end->y - start->y) * t) + start->y) * clip->scale_y) +
-                clip->cy;
+                (shz_lerpf(start->y, end->y, t) * clip->scale_y) + clip->cy;
             crossing->rhw = clip->rhw;
-            crossing->u = ((last->u - first->u) * t) + first->u;
-            crossing->v = ((last->v - first->v) * t) + first->v;
+            crossing->u = shz_lerpf(first->u, last->u, t);
+            crossing->v = shz_lerpf(first->v, last->v, t);
         }
         if (order & CLIP_CORNER(side)) {
             points[count++] = *last;
@@ -113,7 +114,7 @@ sprite_clip_near(struct sprite_vertex *sq, Uint32 nearer,
     Float scale_y = sa1_live_aspect_y * sa1_live_ninja_screen.dist;
 
     clip.near = sa1_live_near_clip;
-    clip.rhw = 1.0F / clip.near;
+    clip.rhw = shz_invf_fsrra(clip.near);
     clip.scale_x = scale_x * clip.rhw;
     clip.scale_y = scale_y * clip.rhw;
     clip.cx = sa1_live_ninja_screen.cx;
@@ -186,16 +187,32 @@ struct sprite_vertex *sprite_send_plane(const NJS_SPRITE *sp, Int n,
         cut[1] = corners[1];
         cut[2] = corners[2];
         cut[3] = corners[3];
-        sprite_project(&cut[0], views[0], 1.0F / views[0].z, scale_x, scale_y);
-        sprite_project(&cut[1], views[1], 1.0F / views[1].z, scale_x, scale_y);
-        sprite_project(&cut[2], views[2], 1.0F / views[2].z, scale_x, scale_y);
-        sprite_project(&cut[3], views[3], 1.0F / views[3].z, scale_x, scale_y);
+        if (!(nearer & 8U)) {
+            sprite_project(&cut[0], views[0], shz_invf_fsrra(views[0].z),
+                           scale_x, scale_y);
+        }
+        if (!(nearer & 4U)) {
+            sprite_project(&cut[1], views[1], shz_invf_fsrra(views[1].z),
+                           scale_x, scale_y);
+        }
+        if (!(nearer & 2U)) {
+            sprite_project(&cut[2], views[2], shz_invf_fsrra(views[2].z),
+                           scale_x, scale_y);
+        }
+        if (!(nearer & 1U)) {
+            sprite_project(&cut[3], views[3], shz_invf_fsrra(views[3].z),
+                           scale_x, scale_y);
+        }
         return sprite_clip_near(sq, nearer, cut, views);
     }
-    sprite_project(&corners[0], views[0], 1.0F / views[0].z, scale_x, scale_y);
-    sprite_project(&corners[1], views[1], 1.0F / views[1].z, scale_x, scale_y);
-    sprite_project(&corners[2], views[2], 1.0F / views[2].z, scale_x, scale_y);
-    sprite_project(&corners[3], views[3], 1.0F / views[3].z, scale_x, scale_y);
+    sprite_project(&corners[0], views[0], shz_invf_fsrra(views[0].z), scale_x,
+                   scale_y);
+    sprite_project(&corners[1], views[1], shz_invf_fsrra(views[1].z), scale_x,
+                   scale_y);
+    sprite_project(&corners[2], views[2], shz_invf_fsrra(views[2].z), scale_x,
+                   scale_y);
+    sprite_project(&corners[3], views[3], shz_invf_fsrra(views[3].z), scale_x,
+                   scale_y);
     if (sprite_off_screen(corners)) {
         return NULL;
     }

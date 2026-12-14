@@ -2,6 +2,13 @@
  * whole in a work area */
 #include <sg_xpt.h>
 #include <shinobi.h>
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+#include <string.h>
+#include <zam.h>
+#include <sh4zam/shz_mem.h>
+#endif
+#endif
 
 /* one past the boot ROM's last partition */
 #define PARTITIONS 5
@@ -89,7 +96,14 @@ struct flash_work {
 /* the open partition, or NULL */
 static struct flash_work *active = NULL;
 static struct flash_work storage;
+#if REGION <= REGION_JAPAN
 const char *const fmgBuild = "\nfmMng Ver 1.01 Build:Oct 12 1998 19:03:00\n";
+#else
+#define TEXT_1_LENGTH 43
+#include "shinobi/fm/text.inc"
+
+const char *const fmgBuild = TEXT_1;
+#endif
 
 static Sint32 bytes_equal(const char *left, const char *right, Sint32 count)
 {
@@ -108,6 +122,16 @@ static void copy_words(const void *source, void *destination, Sint32 bytes)
     const Sint32 *from = source;
     Sint32 *to = destination;
 
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+    /* this side copies the same words by SH4ZAM's copy of longs. each caller
+     * copies the work's packet into the cache, a block apart from it */
+    if (bytes >= 4) {
+        shz_memcpy4(destination, source, (size_t)bytes / 4 * 4);
+        return;
+    }
+#endif
+#endif
     bytes /= 4;
     while (bytes-- > 0) {
         *to++ = *from++;
@@ -116,6 +140,16 @@ static void copy_words(const void *source, void *destination, Sint32 bytes)
 
 static void copy_bytes(const Uint8 *from, Uint8 *to, Sint32 count)
 {
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+    /* this side copies by SH4ZAM's copy of bytes, forward, as the loop does.
+     * each caller copies a packet's data or the format's ID to a block apart */
+    if (count > 0) {
+        shz_memcpy1(to, from, (size_t)count);
+        return;
+    }
+#endif
+#endif
     while (count-- > 0) {
         *to++ = *from++;
     }
@@ -123,6 +157,16 @@ static void copy_bytes(const Uint8 *from, Uint8 *to, Sint32 count)
 
 static void erase_cache(Sint8 *cache, Sint32 bytes)
 {
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+    /* this side sets the bytes by memset, which sets a block in system RAM by
+     * SH4ZAM's pair stores */
+    if (bytes > 0) {
+        memset(cache, -1, (size_t)bytes);
+        return;
+    }
+#endif
+#endif
     for (; bytes > 0; bytes--) {
         *cache++ = -1;
     }
@@ -250,8 +294,13 @@ static Sint32 load_cache(struct flash_work *work)
     if (result == -1) {
         return FMD_READ_FAILED;
     }
+#if REGION <= REGION_JAPAN
     remaining = work->used =
         count_used((Sint8 *)(cache + map_offset), work->map_packets);
+#else
+    work->used = remaining =
+        count_used((Sint8 *)(cache + map_offset), work->map_packets);
+#endif
     scan = address + PACKET_BYTES;
     if (work->type == FMD_WRITABLE) {
         packet = &work->io.packet;

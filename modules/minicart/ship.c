@@ -108,6 +108,28 @@ static void ship_draw(struct task *task)
     NJS_OBJECT *object = VARS(work)->object;
     NJS_OBJECT *child;
     Angle ang;
+#ifdef NONMATCHING
+    /* ship_move sets the lamps' texture and scrolls these uvs only around
+     * its own call of this. the second picture's pass calls this alone, so
+     * it sets and scrolls them as the frame's last step did, from the timer
+     * and the tick that step left, and puts both back after. a timer of 0
+     * is one that step started over, after it took M32_TP1_004. the
+     * editor's draw takes neither, as the step's call there doesn't */
+    NJS_COLOR *uv = object->model->meshsets[SCROLL_MESHSET].vertuv;
+    Uint16 blink = (Uint16)work->timer;
+    int moved = present_drawing(task) && !edit_mode;
+    Uint16 i;
+
+    if (moved) {
+        BLINK(work) = blink != 0 && blink < BLINK_STEPS ? M32_TP1_003
+                      : blink >= 2 * BLINK_STEPS && blink < 3 * BLINK_STEPS
+                          ? M32_TP1_005
+                          : M32_TP1_004;
+        for (i = 0; i < SCROLL_UVS; ++i) {
+            uv[i].tex.u += work->tick;
+        }
+    }
+#endif
 
     if (frame_step == 0) {
         njSetTexture(&obj_shareobj_texlist);
@@ -135,6 +157,14 @@ static void ship_draw(struct task *task)
         njPopMatrix(1);
         njPopMatrix(1);
     }
+#ifdef NONMATCHING
+    if (moved) {
+        for (i = 0; i < SCROLL_UVS; ++i) {
+            uv[i].tex.u -= work->tick;
+        }
+        BLINK(work) = M32_TP1_003;
+    }
+#endif
 }
 
 static void ship_destroy(struct task *task)
@@ -213,6 +243,7 @@ scroll:
     }
 }
 
+#if REGION <= REGION_JAPAN
 void ship_step(struct task *task)
 {
     struct task_work *work = task->work;
@@ -307,3 +338,113 @@ void ship_step(struct task *task)
         }
     }
 }
+#else
+void ship_step(struct task *task)
+{
+    struct task_work *work = task->work;
+    Float dx;
+    Float dz;
+    Float z;
+
+    if (placement_try_leave_by(task, SHIP_RANGE)) {
+        return;
+    }
+    if (stage_get_stage_act() != STAGE_ACT(STAGE_TWINKLE, 0) &&
+        !IN_STAGE(STAGE_CART)) {
+        return;
+    }
+    if (edit_mode) {
+        VARS(work)->object = &ship_object;
+        ship_draw(task);
+        /* @hack redundant: a discarded read of scl.z, which with z below has
+         * the switch hoist MOV #4,R5 above its first test (0x0c916a30) and
+         * fill the branch's slot with FNEG; without it, 4 of 442 words
+         * differ */
+        (void)work->scl.z;
+        if (placement_editing(task)) {
+            njPrintC(EDITOR_LABEL(EDITOR_ROW_ANG_X), "> ROTATION");
+            njPrintC(EDITOR_LABEL(EDITOR_ROW_ANG_Y), "> ROTATION");
+            njPrintC(EDITOR_LABEL(EDITOR_ROW_ANG_Z), ">");
+            njPrintC(EDITOR_LABEL(EDITOR_ROW_SCL_X), work->scl.x > 0.0F
+                                                         ? "> ROUND DISTANCE"
+                                                         : "> SIGHT SEEING");
+            /* @hack redundant: an empty never-run block, which loads
+             * njPrintF's address into R2 (0x0c9169f0); without it, R3 takes
+             * it and 2 of 442 words differ */
+            if (0) {
+            }
+            njPrintC(EDITOR_LABEL(EDITOR_ROW_SCL_Y), "> SPEED +");
+            njPrintF(NJM_LOCATION(27, EDITOR_ROW_SCL_Y), SHIP_SPEED, 2);
+            njPrintC(EDITOR_LABEL(EDITOR_ROW_SCL_Z), "> START CUE");
+            njPrintC(NJM_LOCATION(1, 24), "DISTANCE FROM PLAYER 1");
+            njPrintF(NJM_LOCATION(1, 25),
+                     njDistanceP2P(&work->pos, &player_work[0]->pos), 8);
+        }
+    } else {
+        switch (work->mode) {
+        case SHIP_INIT:
+            if (work->scl.x > 0.0F) {
+                work->mode = SHIP_OUT;
+            } else {
+                work->mode = SHIP_CRUISE;
+            }
+            work->scl.y += SHIP_SPEED;
+            if (work->scl.z <= 0.0F || work->scl.z > SHIP_REACH) {
+                work->scl.z = SHIP_REACH;
+            }
+            /* util.h's RAND_SCALE is exactly 1/32768, and 0.000030517578F
+             * is just under it. times 16384, the literal folds to
+             * 0x3effffff, just under a half (0x0c916bb0 in MINICART,
+             * 0x0c9154f0 in STG03). RAND_SCALE would fold to 0.5 */
+            VARS(work)->unk_08[0] =
+                (int)(rand() * (0.000030517578F * 16384.0F)) - 8192;
+            VARS(work)->unk_08[1] =
+                (int)(rand() * (0.000030517578F * 16384.0F)) - 8192;
+            VARS(work)->object = &ship_object;
+            task->draw = ship_draw;
+            task->destructor = ship_destroy;
+            break;
+        case SHIP_CRUISE:
+            dx = work->pos.x - player_work[0]->pos.x;
+            /* @hack spelling: pos.z through a local, for the switch's MOV #4,R5
+             * as above; read directly, 4 of 442 words differ */
+            z = work->pos.z;
+            dz = z - player_work[0]->pos.z;
+            if (njSqrt((dx * dx) + (dz * dz)) < SHIP_TURN_NEAR) {
+                work->mode = SHIP_TURN;
+            }
+            ship_move(task);
+            break;
+        case SHIP_TURN:
+            dx = work->pos.x - player_work[0]->pos.x;
+            dz = work->pos.z - player_work[0]->pos.z;
+            if (angle_distance(work->ang.y, ACROSS(dx, dz)) < SHIP_ON_COURSE) {
+                work->mode = SHIP_ON;
+            } else {
+                work->ang.y = angle_approach(work->ang.y, ACROSS(dx, dz),
+                                             SHIP_TURN_SPEED);
+            }
+            ship_move(task);
+            break;
+        case SHIP_ON:
+            ship_move(task);
+            break;
+        case SHIP_OUT:
+            VARS(work)->travel += work->scl.y;
+            if (VARS(work)->travel > work->scl.x) {
+                work->mode = SHIP_BACK;
+                work->scl.y *= -1.0F;
+            }
+            ship_move(task);
+            break;
+        case SHIP_BACK:
+            if ((VARS(work)->travel += work->scl.y) < 0.0F) {
+                work->mode = SHIP_OUT;
+                work->scl.y *= -1.0F;
+            }
+            ship_move(task);
+            break;
+        }
+    }
+}
+#endif

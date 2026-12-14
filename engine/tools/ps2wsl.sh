@@ -13,7 +13,7 @@
 # game goes to the Windows tree's build/engine/ps2/game/, where an emulator
 # on Windows finds it (engine/mk/ps2.mk's PS2_RUN).
 #
-# the disc (orig/), the fetched tools (tools/) and what the build made
+# the disc (orig/), the fetched tools (tools/ but the files git tracks) and what the build made
 # outside the slices (build/) go once, as the copy begins, or again with
 # --full: they rarely change, and they're most of the tree's files
 set -e
@@ -33,6 +33,9 @@ mkdir -p "$mirror"
 # the sources: the tree but what follows, each file deleted from it deleted
 # from the copy. the excluded go untouched there
 rsync -a --delete --exclude=/build/ --exclude=/orig/ --exclude=/tools/ --exclude=/.git/ "$tree/" "$mirror/"
+# tools/ holds the build's own scripts too, tools/regions.py and its kin,
+# which the Makefile runs: those the tree tracks go each time
+git -C "$tree" ls-files tools | rsync -a --files-from=- "$tree/" "$mirror/"
 if [ -n "$full" ]; then
     echo "ps2wsl: copying the disc, the tools and the build's own outputs to $mirror"
     rsync -a --delete "$tree/orig/" "$mirror/orig/"

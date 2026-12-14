@@ -654,6 +654,35 @@ class Link(Fixture):
                                                 "doesn't define$"):
             ld.resolve(self.images, layouts)
 
+    def test_binds_each_division_of_gcc_s_code_to_its_wrapper(self):
+        # each pass wraps libgcc.a's divisions: a division of main's reaches engine/dc/divide.s's wrapper, whose own
+        # call reaches libgcc.a's routine, and the pass takes the wrapper's member and the routine's, as selected()
+        # takes them
+        Path('divides.c').write_text('int divides(int a, int b)\n{\n    return a / b;\n}\n')
+        run('bin/sh-elf-gcc', *flags(), '-c', '-o', 'divides.o', 'divides.c', root=self.root)
+        run('bin/sh-elf-as', *flags('GAS_CHECKS'), '--little', '-o', 'divide.o', str(ROOT / 'engine/dc/divide.s'),
+            root=self.root)
+        run('bin/sh-elf-ar', 'rc', 'libdivide.a', 'divide.o', root=self.root)
+        libgcc = str(gcclink.libgcc())
+        images = linking(self.images, 'main', 'main.o', 'divides.o', 'libdivide.a', libgcc)
+        _, _, finals = ld.coordinate(images, self.out)
+        main = finals['main']
+        placed = {each.file for each in main.placements}
+        self.assertLessEqual({'libdivide.a(divide.o)', f'{libgcc}(_div_table.o)'}, placed)
+        taken = {gcclink.map_name(*each) for each in gcclink.selected(images['main'].inputs,
+                                                                      gcclink.rooted(images)['main'])[0]}
+        self.assertEqual(taken, placed)
+        # each relocation against a division's name, by the name, and the function it lies in
+        named = sorted((symbol.value, symbol.name) for symbol in main.elf.symbols
+                       if symbol.kind == gcclink.FUNCTION or symbol.name.startswith('___wrap_'))
+        against = sorted((main.elf.symbols[relocation.symbol].name,
+                          next(name for value, name in reversed(named) if value <= relocation.offset))
+                         for relocations in main.elf.relocations.values() for relocation in relocations
+                         if 'divsi3' in main.elf.symbols[relocation.symbol].name)
+        self.assertEqual(against, [('___sdivsi3_i4i', '___wrap___sdivsi3_i4i'),
+                                   ('___udivsi3_i4i', '___wrap___udivsi3_i4i'),
+                                   ('___wrap___sdivsi3_i4i', '_divides')])
+
     def test_a_name_its_provider_only_imports_fails_resolve(self):
         # ova takes main_counter from main, so ova's value for it is no export of ova's that ovb can take
         images = importing(self.images, 'ovb', main_counter=gcclink.Import('ova', 'main_counter', '0x8c'))
@@ -1037,12 +1066,13 @@ class Link(Fixture):
                      pads={})
 
     def test_a_pool_s_targets_are_its_loads_but_of_a_word_it_found_already_or_past_its_section(self):
-        # MOV.W at 0 loads 0x20, MOVA at 2 takes 0x40 and MOV.L at 4 loads 0x60, whose word decodes as a MOV.L of 0x68.
-        # MOV.L at 6 loads past the section
-        code = struct.pack('<6H', 0x910E, 0xC70F, 0xD216, 0xD3FF, 0x000B, 0x0009).ljust(0x60, b'\0')
+        # MOV.W at 0 loads 0x20, MOVA at 2 takes 0x40 (no O-cache load, but skips decoding its target word), and MOV.L
+        # at 4 loads 0x60, whose word decodes as a MOV.L of 0x68. MOV.L at 6 loads past the section
+        code = struct.pack('<6H', 0x910E, 0xC70F, 0xD216, 0xD3FF, 0x000B, 0x0009).ljust(0x40, b'\0')
+        code = (code + struct.pack('<H', 0xD001)).ljust(0x60, b'\0')
         code = (code + struct.pack('<H', 0xD001)).ljust(0x80, b'\0')
         text = elf.Section(1, '.text', 1, elf.ALLOC, 0x0C900000, 0x80, 4, code)
-        self.assertEqual(ld.pool_targets(text, 0x0C900000, 0x0C900080), [0x0C900020, 0x0C900040, 0x0C900060])
+        self.assertEqual(ld.pool_targets(text, 0x0C900000, 0x0C900080), [0x0C900020, 0x0C900060])
 
     def test_lays_each_kernel_in_its_window_so_code_that_grows_within_it_moves_nothing_after(self):
         # draw and sweep take two lines each, from ova's origin. small.o's 8 bytes and large.o's 40 leave step where it
@@ -1120,20 +1150,20 @@ class Link(Fixture):
         self.assertEqual(ld.stale(self.images['main'], self.layouts(self.images)['main']), [])
         again = 'make dc-order records the rows again'
         cases = {
-            'no record': ([], [], 'ova: its warm rows have no record of their places, config/ova/order.txt; make '
+            'no record': ([], [], 'ova: its warm rows have no record of their places, config/jp/ova/order.txt; make '
                                   'dc-order writes one, and gives every row a place anew, so restore a record that '
                                   'was lost'),
-            'no heat row': (rows, [], f'ova: config/ova/order.txt names no heat; {again}'),
+            'no heat row': (rows, [], f'ova: config/jp/ova/order.txt names no heat; {again}'),
             'another heat': (rows, ['heat.txt', '0' * 64],
-                             f"ova: heat.txt isn't the heat config/ova/order.txt was written by; {again}"),
+                             f"ova: heat.txt isn't the heat config/jp/ova/order.txt was written by; {again}"),
             # the first row that differs is named, though step's differs too
             'a kernel row that moved': ([rows[0]._replace(place=32), rows[1], rows[2]._replace(place=200)], heat,
                                         "ova: small.o's .text.small lies 0x0 bytes into .text and takes 8, and "
-                                        f'config/ova/order.txt has it 0x20 bytes in, taking 8; {again}'),
-            'a row the record has not': (rows[:2], heat, "ova: config/ova/order.txt doesn't hold ova.o's .text.step, "
+                                        f'config/jp/ova/order.txt has it 0x20 bytes in, taking 8; {again}'),
+            'a row the record has not': (rows[:2], heat, "ova: config/jp/ova/order.txt doesn't hold ova.o's .text.step, "
                                                          f'which its rows place; {again}'),
             'a row the record has': ([*rows, gcclink.Searched('ova.o', '.text.ova_unused', 200, 12)], heat,
-                                     "ova: config/ova/order.txt holds ova.o's .text.ova_unused, which no kernel or "
+                                     "ova: config/jp/ova/order.txt holds ova.o's .text.ova_unused, which no kernel or "
                                      f'warm row places; {again}'),
         }
         for case, (searched, given, problem) in cases.items():
@@ -1150,7 +1180,7 @@ class Link(Fixture):
         # the check comes before any final pass, with the kernels' across the images
         moved = {**images, 'ova': image._replace(searched=[rows[0]._replace(size=4), *rows[1:]])}
         with self.assertRaisesRegex(SystemExit, r": ova: small.o's \.text\.small lies 0x0 bytes into \.text and takes "
-                                                r'8, and config/ova/order.txt has it 0x0 bytes in, taking 4; make '
+                                                r'8, and config/jp/ova/order.txt has it 0x0 bytes in, taking 4; make '
                                                 'dc-order records the rows again$'):
             ld.coordinate(moved, self.out)
         self.assertFalse(gcclink.final(self.out, 'ova').exists())
@@ -1163,7 +1193,7 @@ class Link(Fixture):
         heads = [gcclink.Piece('DHEAD', 'record.o', '.data'), gcclink.Piece('DHEAD', 'more.o', '.data')]
         image = image._replace(inputs=[*image.inputs, 'record.o', 'more.o'], searched=rows, text=0x0c900020)
         ld.coordinate({**self.images, 'ova': image._replace(heads=heads[:1])}, self.out)
-        with self.assertRaisesRegex(SystemExit, r': ova: \.text starts at 0x0c900060, and config/ova/order.txt has it '
+        with self.assertRaisesRegex(SystemExit, r': ova: \.text starts at 0x0c900060, and config/jp/ova/order.txt has it '
                                                 'at 0x0c900020; make dc-order records the rows again$'):
             ld.coordinate({**self.images, 'ova': image._replace(heads=heads)}, self.out)
         self.assertFalse(gcclink.final(self.out, 'ova').exists())
@@ -1174,7 +1204,7 @@ class Link(Fixture):
         image, _, rows = self.searched()
         images = {**self.images, 'ova': image._replace(searched=rows)}
         ld.coordinate(images, self.out)
-        with self.assertRaisesRegex(SystemExit, r': ova: \.text starts at 0x0c900020, and config/ova/order.txt has it '
+        with self.assertRaisesRegex(SystemExit, r': ova: \.text starts at 0x0c900020, and config/jp/ova/order.txt has it '
                                                 'at 0x0c900000; make dc-order records the rows again$'):
             ld.coordinate({**images, 'ova': images['ova']._replace(origin=0x0c900020)}, self.out)
         self.assertFalse(gcclink.final(self.out, 'ova').exists())
@@ -1182,7 +1212,7 @@ class Link(Fixture):
     def test_a_record_that_gives_text_no_address_fails_the_link(self):
         image, passed, rows = self.searched()
         self.assertEqual(ld.stale(image._replace(searched=rows, text=None), passed),
-                         ["ova: config/ova/order.txt doesn't say where .text starts; make dc-order records the rows "
+                         ["ova: config/jp/ova/order.txt doesn't say where .text starts; make dc-order records the rows "
                           'again'])
 
     def test_closes_the_code_with_the_last_code_so_that_code_a_change_adds_there_moves_nothing_before_it(self):
@@ -1690,12 +1720,13 @@ class LinkTime(Fixture):
     def test_compiles_an_image_s_intermediate_code_whole_and_links_each_link_time_object_in_its_object_s_place(self):
         _, _, finals = ld.coordinate(self.fat, self.out, self.FLAGS)
         # the compile takes the flags, links nothing of a C library, has GCC name its partitions and keep them, and
-        # links by a script of its own with the image's entry, then roots what GCC's code may call. The inputs come
-        # last, in link order, each by its own path
+        # links by a script of its own with the image's entry and the passes' wraps, then roots what GCC's code may
+        # call. The inputs come last, in link order, each by its own path
         argv = (self.lto / 'argv.txt').read_text().splitlines()
         script = str(self.lto / 'whole.ld')
         self.assertEqual(argv, [*self.FLAGS, '-nostdlib', '-Q', '-save-temps', '-o', str(self.lto / 'whole.elf'),
                                 f'-Wl,-T,{script}', '-Wl,-e,_start', '-Wl,--no-warn-rwx-segments',
+                                '-Wl,--wrap=__sdivsi3_i4i', '-Wl,--wrap=__udivsi3_i4i',
                                 *(f'-Wl,-u,_{name}' for name in ld.CALLED_BY_GCC), 'head.o', 'main.o', 'fat.o', 'gone.o'])
         # the script roots what the overlays import from main, and each datum the compiled objects define by a global
         # name, and no static one
@@ -2004,9 +2035,9 @@ class Pinned(Fixture):
         # a's 100 bytes run 4 past b's place, and c's 40 run 8 past nothing: the last row has no row to pass
         images = self.image([('a', 0x40), ('b', 0xa0), ('c', 0xc0)], a=100, b=12, c=40)
         self.refused(images, rf"ova: {self.out}\.o's \.text\.a takes 100 bytes from its place, 0x40 bytes into "
-                             r"\.text, 4 past the next warm row's place in config/ova/order.txt; make dc-order gives "
+                             r"\.text, 4 past the next warm row's place in config/jp/ova/order.txt; make dc-order gives "
                              'it another place')
-        with self.assertRaisesRegex(SystemExit, "4 past the next warm row's place in config/ova/order.txt; make "
+        with self.assertRaisesRegex(SystemExit, "4 past the next warm row's place in config/jp/ova/order.txt; make "
                                                 'dc-order gives it another place$'):
             ld.coordinate(images, self.out)
         self.assertFalse(gcclink.final(self.out, 'ova').exists())
@@ -2021,7 +2052,7 @@ class Pinned(Fixture):
         length = max(section.address + section.size for section in fits.elf.sections) - images['ova'].origin
         short = {**images, 'ova': images['ova']._replace(length=length - 4)}
         with self.assertRaisesRegex(SystemExit, r': ova: it runs past its load area\n(.*\n)*.*: ova: '
-                                                r'config/ova/order\.txt leaves 60 bytes free among its warm rows; '
+                                                r'config/jp/ova/order\.txt leaves 60 bytes free among its warm rows; '
                                                 'make dc-order PACK=1 lays the rows with none free, which moves each '
                                                 r'row after the first free byte\n.*: ova: its layout pass failed$'):
             self.layouts(short)
@@ -2093,7 +2124,7 @@ class Pinned(Fixture):
         images = carrying(self.image([('a', 0x40), ('b', 0xa0)], a=100, b=12))
         with mock.patch.object(ld, 'run_child', side_effect=AssertionError('the compile ran')), \
                 self.assertRaisesRegex(SystemExit, r"\.text\.a takes 100 bytes from its place, 0x40 bytes into "
-                                                   r"\.text, 4 past the next warm row's place in config/ova/order.txt; "
+                                                   r"\.text, 4 past the next warm row's place in config/jp/ova/order.txt; "
                                                    'make dc-order gives it another place$'):
             ld.whole(images, gcclink.rooted(images), self.out, [])
 
@@ -2101,16 +2132,16 @@ class Pinned(Fixture):
         end = 'make dc-order gives it another place'
         cases = {
             'off its alignment': ([('a', 0x42), ('b', 0xa0)],
-                                  r"ova: config/ova/order.txt places \S+\.o's \.text\.a 0x42 bytes into \.text, off "
+                                  r"ova: config/jp/ova/order.txt places \S+\.o's \.text\.a 0x42 bytes into \.text, off "
                                   f'the 4 bytes it is aligned to; {end}'),
             "under the windows' end": ([('a', 0x3c), ('b', 0xa0)],
-                                       r"ova: config/ova/order.txt places \S+\.o's \.text\.a 0x3c bytes into \.text, "
+                                       r"ova: config/jp/ova/order.txt places \S+\.o's \.text\.a 0x3c bytes into \.text, "
                                        f'under the end of its windows, 0x40 bytes in; {end}'),
             'out of row order': ([('a', 0xa0), ('b', 0x40)],
-                                 r"ova: config/ova/order.txt places \S+\.o's \.text\.b 0x40 bytes into \.text, ahead "
+                                 r"ova: config/jp/ova/order.txt places \S+\.o's \.text\.b 0x40 bytes into \.text, ahead "
                                  r"of \S+\.o's \.text\.a, the warm row before it; make dc-order writes the warm rows "
                                  "in their places' order"),
-            'none': ([('a', 0x40)], r"ova: config/ova/order.txt gives \S+\.o's \.text\.b, a warm row's section, no "
+            'none': ([('a', 0x40)], r"ova: config/jp/ova/order.txt gives \S+\.o's \.text\.b, a warm row's section, no "
                                     'place; make dc-order gives it one'),
         }
         for case, (places, problem) in cases.items():
@@ -2120,7 +2151,7 @@ class Pinned(Fixture):
     def test_a_record_s_place_under_the_kernels_end_fails_the_link_of_an_image_without_windows(self):
         images = self.image([('a', 4), ('b', 0xa0)], a=36, b=12)
         self.refused({**images, 'ova': images['ova']._replace(windows=[])},
-                     r"ova: config/ova/order.txt places \S+\.o's \.text\.a 0x4 bytes into \.text, under the end of its "
+                     r"ova: config/jp/ova/order.txt places \S+\.o's \.text\.a 0x4 bytes into \.text, under the end of its "
                      'kernels, 0x8 bytes in; make dc-order gives it another place')
 
     def test_holds_the_kernels_to_the_record_exactly_and_each_warm_row_to_its_place(self):
@@ -2132,17 +2163,17 @@ class Pinned(Fixture):
         cases = {
             'a kernel row that grew': ([small._replace(size=4), a, b],
                                        "ova: small.o's .text.small lies 0x0 bytes into .text and takes 8, and "
-                                       f'config/ova/order.txt has it 0x0 bytes in, taking 4; {again}'),
-            'a kernel row the record has not': ([a, b], "ova: config/ova/order.txt doesn't hold small.o's .text.small, "
+                                       f'config/jp/ova/order.txt has it 0x0 bytes in, taking 4; {again}'),
+            'a kernel row the record has not': ([a, b], "ova: config/jp/ova/order.txt doesn't hold small.o's .text.small, "
                                                         f'which its rows place; {again}'),
             # a warm row's size is its own: the record's is the size it had when the record was written
             'a warm row of another size': ([small, a._replace(size=4), b._replace(size=96)], None),
             'a warm row elsewhere': ([small, a, b._replace(place=0xc0)],
-                                     f"ova: {path}'s .text.b lies 0xa0 bytes into .text, and config/ova/order.txt "
+                                     f"ova: {path}'s .text.b lies 0xa0 bytes into .text, and config/jp/ova/order.txt "
                                      f'places it 0xc0 bytes in; {again}'),
             'a row the record has and the image has not': (
                 [small, a, b, gcclink.Searched('ova.o', '.text.gone', 0xc0, 4)],
-                f"ova: config/ova/order.txt holds ova.o's .text.gone, which no kernel or warm row places; {again}"),
+                f"ova: config/jp/ova/order.txt holds ova.o's .text.gone, which no kernel or warm row places; {again}"),
         }
         for case, (searched, problem) in cases.items():
             with self.subTest(case):
@@ -2377,7 +2408,7 @@ class Starts(Fixture):
                 named = ' and '.join(filter(None, (', '.join(starts[:-1]), starts[-1])))
                 self.assertRegex(lines[-2], f": ova: the starts of its {named} on the 16 KB of the SH-4's operand "
                                             f'cache take {left + past} bytes, and its load area has {left} for them; '
-                                            f'in config/ova/kernel.txt, {rows}$')
+                                            f'in config/jp/ova/kernel.txt, {rows}$')
                 self.assertRegex(lines[-1], ': ova: its layout pass failed$')
                 self.assertEqual(sorted(path.name for path in (self.out / 'ova').glob('[pn]a*')),
                                  ['packed.ld', 'packed.map'])
@@ -2413,7 +2444,7 @@ class Starts(Fixture):
         wide = (f": ova: pool_bss.o's .bss.pool starts on the 16 KB of the SH-4's operand cache by its own alignment, "
                 f'which no row packs, and ld skips {skip} bytes to it$')
         none = (f': ova: with none of its starts it runs {runs} bytes past its load area, so no packed row in '
-                'config/ova/kernel.txt gives it room$')
+                'config/jp/ova/kernel.txt gives it room$')
         for starts, problems in (([], [wide]), (['.rodata', '.data'], [none, wide])):
             with self.subTest(starts):
                 with self.assertRaises(SystemExit) as failed:
@@ -2455,6 +2486,73 @@ class Starts(Fixture):
         layout = ld.script_text(images['ova'], roots['ova'], self.out / 'ova/lto/provisional.ld', 'link-time', {})
         self.assertEqual((whole.count('ALIGN(0x4000)'), layout.count('ALIGN(0x4000)')), (0, 3))
         self.assertEqual(whole.split('  .rodata :')[0], layout.split('  .rodata :')[0])
+
+
+class Pools(unittest.TestCase):
+    """pool_targets() and pools() unit checks that need no sh-elf toolchain."""
+
+    def test_pool_targets_skips_relocated_words_and_does_not_treat_mova_as_a_data_load(self):
+        # MOV.W at 0 loads 0x20; MOVA at 2 takes 0x40 (ALU effective-address op, not an O-cache load, whose word holds
+        # a MOV.L-shaped halfword 0xD001 that must be skipped); relocated R_SH_DIR32 pointer word at 0x10 holds low
+        # halfword 0xD004 (looks like MOV.L @(16,PC),R0 -> 0x24) and high halfword 0x9002 (looks like MOV.W -> 0x1A),
+        # neither of which may be decoded as an instruction; MOV.L at 4 loads 0x60.
+        buf = bytearray(0x80)
+        struct.pack_into('<6H', buf, 0x00, 0x910E, 0xC70F, 0xD216, 0xD3FF, 0x000B, 0x0009)
+        struct.pack_into('<I', buf, 0x10, 0x9002D004)
+        struct.pack_into('<H', buf, 0x40, 0xD001)
+        struct.pack_into('<H', buf, 0x60, 0xD001)
+        base = 0x8C010000
+        text = elf.Section(1, '.text', 1, elf.ALLOC, base, len(buf), 4, bytes(buf))
+        # Without seeding relocated words, 0x10's fake MOV.L/MOV.W halfwords would falsely invent targets
+        self.assertEqual(ld.pool_targets(text, base, base + len(buf), words=[base + 0x10]),
+                         [base + 0x20, base + 0x60])
+
+    def test_pool_targets_reports_mova_followed_by_fmov_load(self):
+        # MOVA @(disp,PC),R0 at 0 targeting 0x20 followed by FMOV.S @R0,FR0 (0xF008) loads the float literal through
+        # the operand cache and must be reported, unlike a bare MOVA (0xC70E at 4 -> 0x40 followed by RTS/NOP).
+        buf = bytearray(0x60)
+        struct.pack_into('<5H', buf, 0x00, 0xC707, 0xF008, 0xC70E, 0x000B, 0x0009)
+        struct.pack_into('<H', buf, 0x20, 0xD001)
+        struct.pack_into('<H', buf, 0x40, 0xD001)
+        base = 0x8C010000
+        text = elf.Section(1, '.text', 1, elf.ALLOC, base, len(buf), 4, bytes(buf))
+        self.assertEqual(ld.pool_targets(text, base, base + len(buf)), [base + 0x20])
+
+    def test_pools_matches_p0_and_p1_cached_view_pointers_and_ignores_p2_uncached(self):
+        # Test both directions:
+        # 1) P1 (0x8c) image whose pool word holds a P0 (0x0c) pointer into a .bss data row
+        # 2) P0 (0x0c) image whose pool word holds a P1 (0x8c) pointer into a .data data row
+        # Plus a P2 uncached pointer (0xac) pointing at a second cache line (_other) that must NOT match.
+        cases = [
+            ('p0 pointer into p1 bss', 0x8C010000, 0x8C020000, 0x0C020000, 0xAC020020, '.bss'),
+            ('p1 pointer into p0 data', 0x0C900000, 0x0C904000, 0x8C904000, 0xAC904020, '.data'),
+        ]
+        for label, text_base, data_base, ptr_word, p2_word, sec_name in cases:
+            with self.subTest(label):
+                # 0x00: NOP, NOP, RTS, NOP; 0x08: ptr_word (DIR32); 0x0C: p2_word (DIR32)
+                code = struct.pack('<4H2I', 0x0009, 0x0009, 0x000B, 0x0009, ptr_word, p2_word)
+                text = elf.Section(1, '.text', 1, elf.ALLOC, text_base, len(code), 4, code)
+                kind = elf.NOBITS if sec_name == '.bss' else 1
+                data_sec = elf.Section(2, sec_name, kind, elf.ALLOC, data_base, 64, 4, b'' if kind == elf.NOBITS else b'\0' * 64)
+                symbols = [
+                    elf.Symbol('_kfn', text_base, len(code), 1, gcclink.FUNCTION, elf.GLOBAL),
+                    elf.Symbol('_datum', data_base, 16, 2, elf.OBJECT_SYMBOL, elf.GLOBAL),
+                    elf.Symbol('_other', data_base + 32, 16, 2, elf.OBJECT_SYMBOL, elf.GLOBAL),
+                ]
+                relocs = {1: [elf.Relocation(text_base + 8, 1, elf.DIR32, 0),
+                              elf.Relocation(text_base + 12, 1, elf.DIR32, 0)]}
+                found = elf.Elf('test.elf', [elf.Section(0, '', 0, 0, 0, 0, 0, b''), text, data_sec], symbols, relocs)
+                placements = [
+                    gcclink.Placed('.text', 'k.o', '.text.kfn', text_base, len(code)),
+                    gcclink.Placed(sec_name, 'd.o', f'{sec_name}.datum', data_base, 64),
+                ]
+                passed = gcclink.Linked(found, placements)
+                image = gcclink.Image('img', text_base, 0x100000, None, ['k.o', 'd.o'], {}, {}, {}, [], [],
+                                      [gcclink.Piece('draw', 'k.o', '.text.kfn')], [], [], [],
+                                      [gcclink.Piece('data', 'd.o', f'{sec_name}.datum')], [], [], [], [], [], None, ())
+                pool, named, _ = ld.pools(image, passed)
+                self.assertEqual(pool['draw'], {text_base // ld.OCACHE_LINE: text_base + 8})
+                self.assertEqual(named['draw'], {data_base // ld.OCACHE_LINE: ('datum', text_base + 8, 0)})
 
 
 if __name__ == '__main__':

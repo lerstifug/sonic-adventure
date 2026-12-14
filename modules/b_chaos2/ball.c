@@ -28,6 +28,9 @@
 #include "effect/brain.h"
 #include "player/player.h"
 #include "sound/sound.h"
+#ifdef NONMATCHING
+#include "system/frame.h"
+#endif
 #include "system/task.h"
 #include "system/util.h"
 #include "vmu/vibration.h"
@@ -418,19 +421,34 @@ void chaos2_round(struct task_work *work, struct chaos *chaos,
         round_color.a =
             (ROUND_FADE_AT - round_blend) * (1.0F / (1.0F - ROUND_FADE_AT));
     } else {
+#if REGION <= REGION_JAPAN
         /* @hack spelling: the alpha through round_color's address, so each arm
          * loads that address for itself (MOV.L at 0x0c9041fa and
          * 0x0c904260); as round_color.a, SHC loads it once, ahead of the
          * test, and 92 of 342 words differ */
         (&round_color)->a = 0.0F;
+#else
+        /* @hack spelling: the alpha as the color's first Float, so each arm
+         * loads round_color's address for itself (0x0c903d86 and
+         * 0x0c903e00); as round_color.a, SHC loads it once, ahead of the
+         * test, and 93 of 456 words differ */
+        ((Float *)&round_color)[0] = 0.0F;
+#endif
     }
     njSetTexture(chaos->texlist);
     njSetTextureNum(4);
     njSetConstantMaterial(&round_color);
+#if REGION <= REGION_JAPAN
     njTranslate(NULL, round_blend * ROUND_SHIFT,
                 chaos_params->model_y +
                     (round_blend * (BALL_RADIUS - chaos_params->model_y)),
                 0.0F);
+#else
+    njTranslate(NULL, round_blend * ROUND_SHIFT,
+                chaos_params->model_y +
+                    ((BALL_RADIUS - chaos_params->model_y) * round_blend),
+                0.0F);
+#endif
     draw_tree(chaos2_round_object);
     round_color.a = 0.0F;
     njSetConstantMaterial(&round_color);
@@ -623,12 +641,30 @@ static void drop_draw(struct task *task)
     njSetConstantMaterial(&drop_color);
     njPushMatrix(NULL);
     size = drop->size * 0.4F;
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+    {
+        shz_sincos_t sc = zam_fsca(drop->phase);
+
+        scale.x = scale.z = size * (1.0F - (drop->wobble * sc.cos));
+        scale.y = size * (1.0F - (drop->wobble * sc.sin));
+    }
+#else
     scale.x = scale.z = size * (1.0F - (drop->wobble * njCos(drop->phase)));
     scale.y = size * (1.0F - (drop->wobble * njSin(drop->phase)));
+#endif
+#else
+    scale.x = scale.z = size * (1.0F - (drop->wobble * njCos(drop->phase)));
+    scale.y = size * (1.0F - (drop->wobble * njSin(drop->phase)));
+#endif
     if (work->flags & DROP_LANDED) {
         njTranslateV(NULL, &work->pos);
         njScaleV(NULL, &scale);
+#if REGION <= REGION_JAPAN
         draw_tree(&chaos_blob);
+#else
+        draw_tree(chaos_blob);
+#endif
     } else {
         njTranslate(NULL, work->pos.x, work->pos.y + drop->size, work->pos.z);
         njScaleV(NULL, &scale);
@@ -856,7 +892,15 @@ static void core_draw(struct task *task)
      * address into R1 for the call (MOV.L at 0x0c905298); with &&, 12 of 76
      * words differ */
     if (drops_recalled) {
+#ifdef NONMATCHING
+        /* step 1 draws the core for a split frame's second picture where
+         * port.h's FRAME_DRAWS says, and finds the count a step on from
+         * step 0's. it reads the count step 0 found, so each picture shows
+         * white as the shipped one does */
+        if ((chaos_record->steps - (frame_step != 0 && FRAME_DRAWS())) & 1) {
+#else
         if (chaos_record->steps & 1) {
+#endif
             draw_set_material(0.0F, 1.0F, 1.0F, 1.0F);
         }
     }

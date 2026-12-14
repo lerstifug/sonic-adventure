@@ -24,6 +24,9 @@
 #include "player/player.h"
 #include "stg06/aclift.h"
 #include "stg06/missile_spot.h"
+#ifdef NONMATCHING
+#include "system/frame.h"
+#endif
 #include "system/task.h"
 #include "system/texlists.h" /* NOLINT(misc-include-cleaner) */
 #include "system/util.h"
@@ -1780,7 +1783,19 @@ static void missile_draw(struct task_work *work, struct lockon_target *record)
 
     at = missile_exhaust_at;
     dir = missile_exhaust_dir;
+#ifdef NONMATCHING
+    /* the missile has no callback, so the pass of a split frame, a frame of
+     * play shown as two pictures, replays step 0's draw of it for the
+     * second. step 1 draws it for that picture where port.h's FRAME_DRAWS
+     * says. where it says not, the pass replays step 0's draw */
+    if (!FRAME_DRAWS()) {
+        return;
+    }
+    present_untimed(TRUE);
+    if (draw_in_view_any_step(work->pos.x, work->pos.y, work->pos.z, 15.0F)) {
+#else
     if (draw_in_view(work->pos.x, work->pos.y, work->pos.z, 15.0F)) {
+#endif
         njSetTexture(&aclift_texlist);
         draw_set_material(0.0F, 0.0F, 0.0F, 0.0F);
         njPushMatrix(NULL);
@@ -1798,7 +1813,12 @@ static void missile_draw(struct task_work *work, struct lockon_target *record)
         njCalcPoint(NULL, &at, &pos);
         njCalcVector(NULL, &dir, &speed);
         njPopMatrix(1);
+#ifdef NONMATCHING
+        /* step 0 alone adds the exhaust's smoke and flame, as shipped */
+        if (frame_step == 0 && TASK_TIMER(work) > 1) {
+#else
         if (TASK_TIMER(work) > 1) {
+#endif
             njAddVector(&pos, &work->pos);
             njAddVector(&speed, &record->motion.speed);
             missile_smoke.speed = speed;
@@ -1812,6 +1832,9 @@ static void missile_draw(struct task_work *work, struct lockon_target *record)
             panlight_create(&missile_flame);
         }
     }
+#ifdef NONMATCHING
+    present_untimed(FALSE);
+#endif
 }
 
 /* grow the blast's shape, then hold it until the missile is gone, 20 steps
@@ -2162,8 +2185,28 @@ static void aircraft_draw(struct task_work *work, struct lockon_target *record)
     NJS_VECTOR speed;
     NJS_VECTOR dir;
 
+#if REGION > REGION_JAPAN
+    /* @hack redundant: a discarded read of draw_tree, which SHC 5.1 counts when
+     * it deals registers: 4.3956776F then goes to FR4 and FR12 is passed in FR5
+     * (FMOV.S @R0,FR4 at 0x0c907404), as in the image; without it, 8 of 412
+     * words differ */
+    (void)draw_tree;
+#endif
     enemy_spring_scale(work, record);
+#ifdef NONMATCHING
+    /* the aircraft has no callback, so a split frame's pass replays step
+     * 0's draws of it for the second picture. step 1 draws it for that
+     * picture where port.h's FRAME_DRAWS says. its lamps' sprites, drawn
+     * between present_untimed's begin and end, stand there for step 0's.
+     * where FRAME_DRAWS says not, the pass replays step 0's draws */
+    if (!FRAME_DRAWS()) {
+        return;
+    }
+    present_untimed(TRUE);
+    if (draw_in_view_any_step(work->pos.x, work->pos.y, work->pos.z, 30.0F)) {
+#else
     if (draw_in_view(work->pos.x, work->pos.y, work->pos.z, 30.0F)) {
+#endif
         draw_set_material(0.0F, 0.0F, 0.0F, 0.0F);
         njSetTexture(&aclift_texlist);
         njPushMatrix(NULL);
@@ -2177,10 +2220,17 @@ static void aircraft_draw(struct task_work *work, struct lockon_target *record)
             njPushMatrix(NULL);
             njRotateY(NULL, ang);
             njTranslate(NULL, MOUNT_X, MOUNT_Y, -MOUNT_Z);
+#if REGION <= REGION_JAPAN
             /* @hack redundant: three calls of draw_tree that never run.
              * they keep njPushMatrix's address in R11 (0x0c907a3a). they keep
              * njPopMatrix's, 0x8000 and draw_tree's in R12, R8 and R9
              * (0x0c907a9c to 0x0c907aa2); without it, 24 of 344 words differ */
+#else
+            /* @hack redundant: three calls of draw_tree that never run, which
+             * keep njPushMatrix's address in R11 (MOV.L at 0x0c90737c) and
+             * 0x8000 in R8 (0x0c9073e2), as the image does; without them, 57 of
+             * 412 words differ */
+#endif
             if (0) {
                 draw_tree(&missile_object);
                 draw_tree(&missile_object);
@@ -2198,7 +2248,12 @@ static void aircraft_draw(struct task_work *work, struct lockon_target *record)
         draw_tree(&aircraft_object);
         aircraft_draw_lamps(work);
         njPopMatrix(1);
+#ifdef NONMATCHING
+        /* step 0 alone adds the jets' flames, as shipped */
+        if (frame_step == 0 && FLAME(record) > 0.0F) {
+#else
         if (FLAME(record) > 0.0F) {
+#endif
             dir.x = -1.0F;
             dir.y = 0.0F;
             dir.z = 0.0F;
@@ -2236,6 +2291,9 @@ static void aircraft_draw(struct task_work *work, struct lockon_target *record)
             panlight_create(&aircraft_flame);
         }
     }
+#ifdef NONMATCHING
+    present_untimed(FALSE);
+#endif
 }
 
 /* draw the aircraft as aircraft_parts_object, for the set editor */
@@ -2609,6 +2667,33 @@ void aclift_step(struct task *task)
 /* draw the doors scl.x open, and the platform scl.y from the top, shaken.
  * each draw sets the lift lamp's texture first. so the reset to
  * LIFT_LAMP_LOADED at the end comes to nothing */
+#ifdef NONMATCHING
+/* copy of aclift_lamp_object with LIFT_LAMP_EMPTY so empty lifts replay with
+ * their own unlit lamp instead of reading aclift_lamp_object after draw
+ * restores LIFT_LAMP_LOADED; explicit = {0} keeps these in .data because
+ * overlay .bss is not zeroed on load */
+static NJS_MATERIAL aclift_lamp_empty_mats[9] = {0};
+static NJS_MODEL aclift_lamp_empty_model = {0};
+static NJS_OBJECT aclift_lamp_empty_object = {0};
+
+static NJS_OBJECT *aclift_lamp_empty(void)
+{
+    int i;
+
+    if (aclift_lamp_empty_object.model == NULL) {
+        for (i = 0; i < 9; i++) {
+            aclift_lamp_empty_mats[i] = aclift_lamp_object.model->mats[i];
+        }
+        aclift_lamp_empty_mats[LIFT_LAMP_MATERIAL].attr_texId = LIFT_LAMP_EMPTY;
+        aclift_lamp_empty_model = *aclift_lamp_object.model;
+        aclift_lamp_empty_model.mats = aclift_lamp_empty_mats;
+        aclift_lamp_empty_object = aclift_lamp_object;
+        aclift_lamp_empty_object.model = &aclift_lamp_empty_model;
+    }
+    return &aclift_lamp_empty_object;
+}
+#endif
+
 static void aclift_draw(struct task_work *work)
 {
     Angle ang;
@@ -2622,11 +2707,20 @@ static void aclift_draw(struct task_work *work)
     /* NOLINTNEXTLINE(misc-redundant-expression) */
     NJS_OBJECT *lit = 1.0F ? lamp : lamp;
 
+#ifdef NONMATCHING
+    (void)lit;
+    if (work->flags & ACLIFT_LOADED) {
+        lamp->model->mats[LIFT_LAMP_MATERIAL].attr_texId = LIFT_LAMP_LOADED;
+    } else {
+        lamp = aclift_lamp_empty();
+    }
+#else
     if (work->flags & ACLIFT_LOADED) {
         lit->model->mats[LIFT_LAMP_MATERIAL].attr_texId = LIFT_LAMP_LOADED;
     } else {
         lit->model->mats[LIFT_LAMP_MATERIAL].attr_texId = LIFT_LAMP_EMPTY;
     }
+#endif
     njSetTexture(&aclift_texlist);
     njPushMatrix(NULL);
     njTranslate(NULL, work->pos.x, work->pos.y, work->pos.z);
@@ -2668,7 +2762,10 @@ turn:
     draw_tree(lamp);
     njPopMatrix(1);
     njPopMatrix(1);
+#ifdef NONMATCHING
+#else
     lamp->model->mats[LIFT_LAMP_MATERIAL].attr_texId = LIFT_LAMP_LOADED;
+#endif
 }
 
 static void aclift_destroy(struct task *task)

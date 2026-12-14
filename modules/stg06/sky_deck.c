@@ -37,6 +37,11 @@
 #include "system/frame.h"
 #include "system/task.h"
 #include "system/util.h"
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+#include <sh4zam/shz_mem.h>
+#endif
+#endif
 
 #define TEXT_1_LENGTH 22
 #include "stg06/sky_deck/text.inc"
@@ -185,12 +190,21 @@ extern NJS_MODEL scroll_11_model;
 /* the sound as HANG_A's arm starts to swing down, and the voice with it:
  * Sonic's, or another character's */
 #define SE_SWING 164
+#if REGION <= REGION_JAPAN
 #define VOICE_SONIC_SWING 1402
 #define VOICE_SWING 1360
 /* the voice sky_deck_voice_change_act_step plays as it starts: Sonic's, or
  * another character's */
 #define VOICE_SONIC_NEXT_ACT 1401
 #define VOICE_NEXT_ACT 1359
+#else
+#define VOICE_SONIC_SWING 1384
+#define VOICE_SWING 1347
+/* the voice sky_deck_voice_change_act_step plays as it starts: Sonic's, or
+ * another character's */
+#define VOICE_SONIC_NEXT_ACT 1383
+#define VOICE_NEXT_ACT 1346
+#endif
 
 /* the cylinder within which a player can take hold of a grip */
 struct grip_cylinder {
@@ -279,6 +293,7 @@ static NJS_POINT3 sky_deck_origins[3] = {
  * second act's, then the first act's. each list ends at -1 */
 static int sky_deck_turns_act1[] = {10, 25, 50, 70, 100, 115, 140, 160, -1};
 static int sky_deck_turns_act0[] = {20, 30, 60, 80, 110, 120, 150, 170, -1};
+#if REGION <= REGION_JAPAN
 struct sky_deck_model sky_deck_models[81] = {
     {&cannon_b_object, &cannon_b_object, NULL, {0, 0, 0, 0}},
     {&cannon_s_object, &cannon_s_object, NULL, {0, 0, 0, 0}},
@@ -368,6 +383,95 @@ struct sky_deck_model sky_deck_models[81] = {
     {NULL, NULL, &dat_0ca76f08, {0, 0, 0, 0}},
     {NULL, NULL, &dat_0ca77154, {0, 0, 0, 0}},
 };
+#else
+/* a row to a line: its MODEL_OBJECT, MODEL_WORLD, MODEL_SHADOW and
+ * MODEL_UNUSED */
+/* clang-format off */
+NJS_OBJECT *sky_deck_models[81 * MODEL_COLUMNS] = {
+    &cannon_b_object, &cannon_b_object, NULL, NULL,
+    &cannon_s_object, &cannon_s_object, NULL, NULL,
+    &cannon_h_object, &cannon_h_object, NULL, NULL,
+    &talap_0_object, &talap_0_world_object, &dat_0ca78210, NULL,
+    &dat_0ca1534c, &dat_0ca7d638, &dat_0ca784d0, NULL,
+    &dat_0ca17308, &dat_0ca7d20c, NULL, NULL,
+    &dat_0ca18980, &dat_0ca7cd24, NULL, NULL,
+    &connect_0_object, &connect_0_world_object, &connect_0_shadow_object, NULL,
+    NULL, NULL, NULL, NULL,
+    &dat_0ca1b7b0, &dat_0ca1b7b0, NULL, NULL,
+    &talap_1_object, &talap_1_world_object, &dat_0ca7810c, NULL,
+    &cyl_0_object, &cyl_0_object, &dat_0ca77f90, NULL,
+    &edge_1_object, &edge_1_world_object, &dat_0ca77d50, NULL,
+    &cyl_1_object, &cyl_1_object, &dat_0ca77bf4, NULL,
+    &cyl_2_object, &cyl_2_object, &dat_0ca77bf4, NULL,
+    &dat_0ca20c34, &dat_0ca20c34, NULL, NULL,
+    &dat_0ca21c28, &dat_0ca21c28, NULL, NULL,
+    &dat_0ca222b8, &dat_0ca222b8, &dat_0ca779a4, NULL,
+    &dat_0ca22814, &dat_0ca22814, &dat_0ca77bf4, NULL,
+    &dat_0ca23fc8, &dat_0ca23fc8, NULL, NULL,
+    &dat_0ca24ecc, &dat_0ca24ecc, NULL, NULL,
+    &dat_0ca26aa8, &dat_0ca26aa8, NULL, NULL,
+    &dat_0ca29a54, &dat_0ca7b81c, &dat_0ca775e4, NULL,
+    &dat_0ca2c098, &dat_0ca7b25c, &dat_0ca773a4, NULL,
+    &rane_a_object, &rane_a_object, NULL, NULL,
+    &rane_b_object, &rane_b_object, NULL, NULL,
+    &rane_c_object, &rane_c_object, NULL, NULL,
+    &rane_d_object, &rane_d_object, NULL, NULL,
+    &rane_e_object, &rane_e_object, NULL, NULL,
+    &rane_f_object, &rane_f_object, NULL, NULL,
+    &dat_0ca39318, &dat_0ca39318, NULL, NULL,
+    &rane_panel_object, &rane_panel_object, NULL, NULL,
+    &dat_0ca39ab0, &dat_0ca39ab0, NULL, NULL,
+    &ana_a_object, &ana_a_object, NULL, NULL,
+    &ana_b_object, &ana_b_object, NULL, NULL,
+    &cannon_s1_object, &cannon_s1_object, NULL, NULL,
+    &cannon_s2_object, &cannon_s2_object, NULL, NULL,
+    &cannon_m_object, &cannon_m_object, NULL, NULL,
+    &dat_0ca4bca4, &dat_0ca4bca4, NULL, NULL,
+    &dat_0ca4dc34, &dat_0ca4dc34, NULL, NULL,
+    &dat_0ca4efe0, &dat_0ca4efe0, NULL, NULL,
+    &dat_0ca4fbc0, &dat_0ca4fbc0, NULL, NULL,
+    &dat_0ca50500, &dat_0ca50500, NULL, NULL,
+    &sky_deck_container_object, &sky_deck_container_object, NULL, NULL,
+    &dat_0ca51ad8, &dat_0ca51ad8, NULL, NULL,
+    &dat_0ca44850, &dat_0ca44850, NULL, NULL,
+    &dat_0ca4189c, &dat_0ca4189c, NULL, NULL,
+    &dat_0ca437b4, &dat_0ca437b4, NULL, NULL,
+    &dat_0ca2e41c, &dat_0ca7bcfc, &dat_0ca777dc, NULL,
+    &lever_object, &lever_object, NULL, NULL,
+    &dat_0ca466bc, &dat_0ca466bc, NULL, NULL,
+    &dat_0ca56494, NULL, NULL, NULL,
+    &dat_0ca57428, NULL, NULL, NULL,
+    &dat_0ca587f8, NULL, NULL, NULL,
+    &dat_0ca59290, NULL, NULL, NULL,
+    &dat_0ca5a820, NULL, NULL, NULL,
+    &dat_0ca5c48c, NULL, NULL, NULL,
+    &container_d_object, &container_d_object, NULL, NULL,
+    &dat_0ca6c750, NULL, NULL, NULL,
+    &dat_0ca2ffc0, NULL, NULL, NULL,
+    &hatch_lid_0_object, &hatch_lid_0_object, NULL, NULL,
+    &hatch_lid_1_object, &hatch_lid_1_object, NULL, NULL,
+    &hatch_selected_object, &hatch_selected_object, NULL, NULL,
+    &hatch_selected_object, &hatch_selected_object, NULL, NULL,
+    &hatch_object, &hatch_object, NULL, NULL,
+    &dat_0ca5fd24, &dat_0ca5fd24, NULL, NULL,
+    &dat_0ca6100c, &dat_0ca6100c, NULL, NULL,
+    &dat_0ca622f4, &dat_0ca622f4, NULL, NULL,
+    &spot_object, NULL, NULL, NULL,
+    &dat_0ca327fc, &dat_0ca327fc, NULL, NULL,
+    &dat_0ca33270, &dat_0ca33270, NULL, NULL,
+    &dat_0ca47bcc, NULL, NULL, NULL,
+    &dat_0ca48758, NULL, NULL, NULL,
+    &dat_0ca492f0, &dat_0ca492f0, NULL, NULL,
+    &dat_0ca46f3c, &dat_0ca46f3c, NULL, NULL,
+    &dat_0ca73464, NULL, NULL, NULL,
+    &dat_0ca75890, NULL, NULL, NULL,
+    NULL, NULL, &dat_0ca75b3c, NULL,
+    NULL, NULL, &dat_0ca7667c, NULL,
+    NULL, NULL, &dat_0ca76f08, NULL,
+    NULL, NULL, &dat_0ca77154, NULL,
+};
+/* clang-format on */
+#endif
 /* the motions a set piece can play, by its motion number, and how many
  * frames each has */
 static NJS_MOTION *sky_deck_motions[10] = {
@@ -554,8 +658,16 @@ Uint32 sky_deck_fog_color;
 Float sky_deck_shade;
 Float sky_deck_fog_near;
 Float sky_deck_fog_far;
+#ifdef NONMATCHING
+/* on lines of their own, for sky_copy_palettes' pair loads and PREFs */
+Uint32 sky_deck_palettes_above[DRAW_PALETTES][DRAW_PALETTE_ENTRIES * 2]
+    __attribute__((aligned(32)));
+Uint32 sky_deck_palettes_below[DRAW_PALETTES][DRAW_PALETTE_ENTRIES * 2]
+    __attribute__((aligned(32)));
+#else
 Uint32 sky_deck_palettes_above[DRAW_PALETTES][DRAW_PALETTE_ENTRIES * 2];
 Uint32 sky_deck_palettes_below[DRAW_PALETTES][DRAW_PALETTE_ENTRIES * 2];
+#endif
 int sky_deck_sky_mode;
 NJS_POINT3 sky_deck_sky_pos;
 Float sky_deck_sky_lift;
@@ -1203,6 +1315,50 @@ static void sky_deck_land_blocks(void)
 #define LOWER_LAYER 1450.0F
 /* how many draw_palettes the sky sets, from the first */
 #define SKY_PALETTES 4
+#ifdef NONMATCHING
+
+/* set the first DRAW_UNLIT_OFFSETS unlit offsets to word, as the sky's
+ * loops do. on the console SH4ZAM's shz_memset8 stores word in pairs, and
+ * claims each whole line by MOVCA.L. draw_unlit_offsets lies 16 KB into
+ * draw_colors, which lies on 16 KB */
+static void sky_fill_offsets(Uint32 word)
+{
+#ifdef DREAMCAST
+    union {
+        uint64_t value;
+        Uint32 words[2];
+    } pair = {.words = {word, word}};
+
+    shz_memset8(draw_unlit_offsets, pair.value,
+                DRAW_UNLIT_OFFSETS * sizeof(draw_unlit_offsets[0]));
+#else
+    int i;
+
+    for (i = 0; i < DRAW_UNLIT_OFFSETS; ++i) {
+        draw_unlit_offsets[i] = word;
+    }
+#endif
+}
+
+/* copy the first SKY_PALETTES palettes of from into draw_palettes, as the
+ * sky's loops do. on the console SH4ZAM's shz_memcpy8 moves them in pairs,
+ * with a PREF a line ahead of each. both lie on 32 */
+static void sky_copy_palettes(Uint32 (*from)[DRAW_PALETTE_ENTRIES * 2])
+{
+#ifdef DREAMCAST
+    shz_memcpy8(draw_palettes, from, SKY_PALETTES * sizeof(draw_palettes[0]));
+#else
+    int bank;
+    int i;
+
+    for (bank = 0; bank < SKY_PALETTES; ++bank) {
+        for (i = 0; i < DRAW_PALETTE_ENTRIES * 2; ++i) {
+            draw_palettes[bank][i] = from[bank][i];
+        }
+    }
+#endif
+}
+#endif
 
 /* draw the sky about its point, rolled and pitched with the deck, while
  * sky_deck_sky_mode is 0. the sky's model is the one for above the clouds'
@@ -1238,11 +1394,23 @@ static void sky_deck_sky_draw(struct task *task)
     case 0:
         gray = sky_deck_shade * SHADE_GRAY;
         color = (gray << 16) | (gray << 8) | gray;
+#ifdef NONMATCHING
+        sky_fill_offsets(color);
+#else
         for (i = 0; i < DRAW_UNLIT_OFFSETS; ++i) {
             draw_unlit_offsets[i] = color;
         }
+#endif
         njSetBackColor(color, color, color);
         if (!sky_deck_palettes_held) {
+#ifdef NONMATCHING
+            /* this side tests the camera once. no bank's copy changes what
+             * the test reads, so each bank takes the same side */
+            sky_copy_palettes(camera_work->pos.y >
+                                      sky_deck_sky_pos.y - CLOUD_LEVEL
+                                  ? sky_deck_palettes_above
+                                  : sky_deck_palettes_below);
+#else
             for (bank = 0; bank < SKY_PALETTES; ++bank) {
                 if (camera_work->pos.y > sky_deck_sky_pos.y - CLOUD_LEVEL) {
                     for (i = 0; i < DRAW_PALETTE_ENTRIES * 2; ++i) {
@@ -1256,6 +1424,7 @@ static void sky_deck_sky_draw(struct task *task)
                     }
                 }
             }
+#endif
         }
         if (camera_work->pos.y < sky_deck_sky_pos.y - CLOUD_LEVEL) {
             object = &dat_0ca0198c;
@@ -1264,12 +1433,20 @@ static void sky_deck_sky_draw(struct task *task)
         }
         njSetTexture(&obj_skydeck_texlist);
         draw_tree(object);
+#ifdef NONMATCHING
+        sky_fill_offsets(0);
+#else
         for (i = 0; i < DRAW_UNLIT_OFFSETS; ++i) {
             draw_unlit_offsets[i] = 0;
         }
+#endif
         fade = _builtin_fabsf(camera_work->pos.y - sky_deck_sky_pos.y +
                               UPPER_LAYER);
+#if REGION <= REGION_JAPAN
         fade *= 0.025F;
+#else
+        fade = fade * 0.025F;
+#endif
         fade = 1.0F - fade;
         if (fade < 0.05F) {
             fade = 0.05F;
@@ -1292,7 +1469,11 @@ static void sky_deck_sky_draw(struct task *task)
         object->model->meshsets->vertuv = uv;
         fade = _builtin_fabsf(camera_work->pos.y - sky_deck_sky_pos.y +
                               LOWER_LAYER);
+#if REGION <= REGION_JAPAN
         fade *= 0.025F;
+#else
+        fade = fade * 0.025F;
+#endif
         fade = 1.0F - fade;
         if (fade < 0.01F) {
             fade = 0.01F;
@@ -1415,7 +1596,17 @@ static void cloud_draw(struct task *task)
     dx = camera_work->pos.x - work->pos.x;
     dz = camera_work->pos.z - work->pos.z;
     length = njSqrt((dx * dx) + (dz * dz));
+#ifdef NONMATCHING
+    /* the pulse turns on ahead of its read, on a frame's first step alone.
+     * the second picture's pass turns it half that on from the frame's
+     * last, and puts the work back after. only the pass's own call of the
+     * callback reaches this draw while frame_redrawing is TRUE, since no
+     * step runs in the pass and nothing else draws a cloud, so the test
+     * stands for present_drawing's */
+    work->ang.x += frame_redrawing ? 0x200 / 2 : 0x200;
+#else
     work->ang.x += 0x200;
+#endif
     distance = length - 2000.0F;
     if (distance < 0.0F) {
         distance = 0.0F;
@@ -1517,7 +1708,12 @@ static void sky_deck_model_step(struct task *task, Sint8 model, Sint8 motion)
 void sky_deck_model_draw(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *object = sky_deck_models[work->submode].object;
+#else
+    NJS_OBJECT *object =
+        sky_deck_models[(work->submode * MODEL_COLUMNS) + MODEL_OBJECT];
+#endif
     NJS_MOTION *motion;
     Float scale;
     Float frame;
@@ -1540,7 +1736,14 @@ void sky_deck_model_draw(struct task *task)
         }
         if (work->tick) {
             motion = sky_deck_motions[work->tick - 1];
+#ifdef NONMATCHING
+            /* sky_deck_model_draw advances the motion on step 0 alone; on the
+             * second picture's pass, step half a frame on (present restores
+             * work afterward) instead of jumping a full frame ahead */
+            work->scl.z += frame_redrawing ? 0.5F : 1.0F;
+#else
             work->scl.z += 1.0F;
+#endif
             if (work->scl.z >= sky_deck_motion_frames[work->tick - 1] * 2.0F) {
                 work->scl.z = 0.0F;
             }
@@ -1557,7 +1760,12 @@ void sky_deck_model_draw(struct task *task)
         }
         njPopMatrix(1);
     }
+#if REGION <= REGION_JAPAN
     sky_deck_shadow_draw(task, sky_deck_models[work->submode].shadow);
+#else
+    sky_deck_shadow_draw(
+        task, sky_deck_models[(work->submode * MODEL_COLUMNS) + MODEL_SHADOW]);
+#endif
 }
 
 /* a set piece casts a shadow while it lies from UPPER_LAYER to SHADOW_TOP
@@ -1618,7 +1826,12 @@ void sky_deck_shadow_draw(struct task *task, NJS_OBJECT *object)
 void sky_deck_model_world(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *shape = sky_deck_models[work->submode].world;
+#else
+    NJS_OBJECT *shape =
+        sky_deck_models[(work->submode * MODEL_COLUMNS) + MODEL_WORLD];
+#endif
     NJS_OBJECT *world;
     union point_floats center;
     Angle ang;
@@ -2417,7 +2630,12 @@ static void cyl_s_step(struct task *task)
 static void cyl_s_draw(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *object = sky_deck_models[work->submode].object;
+#else
+    NJS_OBJECT *object =
+        sky_deck_models[(work->submode * MODEL_COLUMNS) + MODEL_OBJECT];
+#endif
     Angle ang;
 
     njSetTexture(&obj_skydeck_texlist);
@@ -2460,16 +2678,32 @@ static void tank_h_step(struct task *task)
 static void tank_h_draw(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *object = sky_deck_models[work->submode].object;
+#else
+    NJS_OBJECT *object =
+        sky_deck_models[(work->submode * MODEL_COLUMNS) + MODEL_OBJECT];
+#endif
     NJS_MOTION *motion = sky_deck_motions[6];
 
     njSetTexture(&obj_skydeck_texlist);
     njPushMatrix(NULL);
     njTranslateV(NULL, &work->pos);
+#ifdef NONMATCHING
+    /* tank_h_step already advances scl.z on both step 0 and step 1; do not
+     * advance again during the second picture's redraw pass */
+    if (!frame_redrawing) {
+        work->scl.z += 1.0F;
+        if (work->scl.z >= sky_deck_motion_frames[6]) {
+            work->scl.z = 0.0F;
+        }
+    }
+#else
     work->scl.z += 1.0F;
     if (work->scl.z >= sky_deck_motion_frames[6]) {
         work->scl.z = 0.0F;
     }
+#endif
     draw_motion(object, motion, work->scl.z);
     njPopMatrix(1);
 }
@@ -2514,7 +2748,12 @@ static void top_0_step(struct task *task)
 static void top_0_draw(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *object = sky_deck_models[work->submode].object;
+#else
+    NJS_OBJECT *object =
+        sky_deck_models[(work->submode * MODEL_COLUMNS) + MODEL_OBJECT];
+#endif
     Angle ang;
 
     njSetTexture(&obj_skydeck_texlist);
@@ -2600,7 +2839,12 @@ static void radder_step(struct task *task)
 static void radder_draw(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *object = sky_deck_models[work->submode].object;
+#else
+    NJS_OBJECT *object =
+        sky_deck_models[(work->submode * MODEL_COLUMNS) + MODEL_OBJECT];
+#endif
     Angle ang;
 
     njSetTexture(&obj_skydeck_texlist);
@@ -2714,7 +2958,12 @@ static void duct_step(struct task *task)
 static void duct_draw(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *object = sky_deck_models[work->submode].object;
+#else
+    NJS_OBJECT *object =
+        sky_deck_models[(work->submode * MODEL_COLUMNS) + MODEL_OBJECT];
+#endif
 
     njSetTexture(&obj_skydeck_texlist);
     njPushMatrix(NULL);
@@ -2799,7 +3048,12 @@ static void bars_step(struct task *task)
 static void bars_draw(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *object = sky_deck_models[work->submode].object;
+#else
+    NJS_OBJECT *object =
+        sky_deck_models[(work->submode * MODEL_COLUMNS) + MODEL_OBJECT];
+#endif
 
     njSetTexture(&obj_skydeck_texlist);
     njPushMatrix(NULL);
@@ -3119,14 +3373,23 @@ static void hang_a_draw(struct task *task)
     njPushMatrix(NULL);
     njTranslateV(NULL, &work->pos);
     TURN(njRotateY, work->ang.y);
+#if REGION <= REGION_JAPAN
     object = sky_deck_models[21].object;
+#else
+    object = sky_deck_models[(21 * MODEL_COLUMNS) + MODEL_OBJECT];
+#endif
     draw_tree(object);
     njPushMatrix(NULL);
     TURN(njRotateX, work->ang.x);
+#if REGION <= REGION_JAPAN
     object = sky_deck_models[19].object;
+#else
+    object = sky_deck_models[(19 * MODEL_COLUMNS) + MODEL_OBJECT];
+#endif
     draw_tree(object);
     njPopMatrix(1);
     njTranslate(NULL, 0.0F, 0.0F, -108.0F);
+#if REGION <= REGION_JAPAN
     object = sky_deck_models[20].object;
     draw_tree(object);
     /* @hack redundant: a goto to the next statement, which SHC drops but which
@@ -3134,6 +3397,10 @@ static void hang_a_draw(struct task *task)
      * address takes R3 and 2 of 66 words differ */
     goto pop;
 pop:
+#else
+    object = sky_deck_models[(20 * MODEL_COLUMNS) + MODEL_OBJECT];
+    draw_tree(object);
+#endif
     njPopMatrix(1);
 }
 
@@ -3292,8 +3559,12 @@ void trail_step(struct task *task)
             point->pos.x = work->pos.x;
             point->pos.y = work->pos.y;
             point->pos.z = work->pos.z;
+#if REGION <= REGION_JAPAN
             point->speed.y = 0.0F;
             point->speed.z = 0.0F;
+#else
+            point->speed.z = point->speed.y = 0.0F;
+#endif
             point->speed.x = speed;
             point->wait = i * TRAIL_POINT_WAIT;
         }
@@ -3399,6 +3670,11 @@ void trails_move(void)
     Float dz;
     Float across;
     Float in;
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+    Float inverse;
+#endif
+#endif
 
     for (trail = 0; trail < TRAILS; trail++) {
         if (trail_life[trail] >= 0) {
@@ -3438,11 +3714,34 @@ void trails_move(void)
                                         if (dz < 0.0F) {
                                             dy = -TURN_MOST;
                                         }
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+                                        /* volume->radius is a set radius plus
+                                         * VOLUME_MARGIN, of either sign. so
+                                         * SH4ZAM's shz_invf, FSRRA of its
+                                         * square with its sign, gives its
+                                         * reciprocal within 2^-20, and the
+                                         * infinity of a radius of 0. the
+                                         * points are only drawn */
+                                        inverse = shz_invf(volume->radius);
+                                        dy = (dy - (dz * inverse)) *
+                                             volume->radius * TURN_SCALE;
+                                        point->speed.z += dy;
+                                        dy = in * inverse * point->speed.x;
+#else
                                         dy = (dy - (dz / volume->radius)) *
                                              volume->radius * TURN_SCALE;
                                         point->speed.z += dy;
                                         dy = in / volume->radius *
                                              point->speed.x;
+#endif
+#else
+                                        dy = (dy - (dz / volume->radius)) *
+                                             volume->radius * TURN_SCALE;
+                                        point->speed.z += dy;
+                                        dy = in / volume->radius *
+                                             point->speed.x;
+#endif
                                         point->speed.x -= dy;
                                     }
                                     break;
@@ -3456,11 +3755,28 @@ void trails_move(void)
                                         if (dy < 0.0F) {
                                             dz = -TURN_MOST;
                                         }
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+                                        /* as for an upright volume */
+                                        inverse = shz_invf(volume->radius);
+                                        dy = (dz - (dy * inverse)) *
+                                             volume->radius * TURN_SCALE;
+                                        point->speed.y += dy;
+                                        dy = in * inverse * point->speed.x;
+#else
                                         dy = (dz - (dy / volume->radius)) *
                                              volume->radius * TURN_SCALE;
                                         point->speed.y += dy;
                                         dy = in / volume->radius *
                                              point->speed.x;
+#endif
+#else
+                                        dy = (dz - (dy / volume->radius)) *
+                                             volume->radius * TURN_SCALE;
+                                        point->speed.y += dy;
+                                        dy = in / volume->radius *
+                                             point->speed.x;
+#endif
                                         point->speed.x -= dy;
                                     }
                                     break;
@@ -3469,6 +3785,23 @@ void trails_move(void)
                                     if (dz < 0.0F) {
                                         dx = -TURN_MOST;
                                     }
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+                                    /* as for an upright volume, for the three
+                                     * quotients */
+                                    inverse = shz_invf(volume->radius);
+                                    dz = (dx - (dz * inverse)) *
+                                         volume->radius * TURN_SCALE;
+                                    point->speed.z += dz;
+                                    dz = TURN_MOST;
+                                    if (dy < 0.0F) {
+                                        dz = -TURN_MOST;
+                                    }
+                                    dy = (dz - (dy * inverse)) *
+                                         volume->radius * TURN_SCALE;
+                                    point->speed.y += dy;
+                                    dy = in * inverse * point->speed.x;
+#else
                                     dz = (dx - (dz / volume->radius)) *
                                          volume->radius * TURN_SCALE;
                                     point->speed.z += dz;
@@ -3480,6 +3813,20 @@ void trails_move(void)
                                          volume->radius * TURN_SCALE;
                                     point->speed.y += dy;
                                     dy = in / volume->radius * point->speed.x;
+#endif
+#else
+                                    dz = (dx - (dz / volume->radius)) *
+                                         volume->radius * TURN_SCALE;
+                                    point->speed.z += dz;
+                                    dz = TURN_MOST;
+                                    if (dy < 0.0F) {
+                                        dz = -TURN_MOST;
+                                    }
+                                    dy = (dz - (dy / volume->radius)) *
+                                         volume->radius * TURN_SCALE;
+                                    point->speed.y += dy;
+                                    dy = in / volume->radius * point->speed.x;
+#endif
                                     point->speed.x -= dy;
                                     break;
                                 }
@@ -3668,6 +4015,7 @@ void scroll_draw(struct task *task)
      * 130 words and 2 pool words differ (0x0c904e20, 0x0c904e24) */
     NJS_COLOR uv[64];
     NJS_COLOR *from;
+#if REGION <= REGION_JAPAN
     NJS_COLOR *to = uv;
     NJS_COLOR *kept;
     NJS_ARGB fade;
@@ -3675,11 +4023,25 @@ void scroll_draw(struct task *task)
     int tex_u;
     int tex_v;
     int count = SCROLL_UVS;
+#else
+    NJS_COLOR *to;
+    NJS_COLOR *kept;
+    NJS_ARGB fade;
+    int i;
+    int tex_u;
+    int tex_v;
+    int count;
+#endif
     Float alpha;
 
     work->ang.z += PULSE_STEP;
     work->timer -= SCROLL_STEP;
     from = model->meshsets->vertuv;
+#if REGION > REGION_JAPAN
+    to = uv;
+    count = SCROLL_UVS;
+    i = 0;
+#endif
     /* @bug memory: the copy reads SCROLL_UVS UVs from the model's
      * first meshset (MOV #32,R9 at 0x0c904d20, the CMP/GE at 0x0c904d5a),
      * which holds 22 or 26. it reads the data past them */
@@ -3688,9 +4050,15 @@ void scroll_draw(struct task *task)
      * point of the meshset's strips */
     count = meshset_count_points(model->meshsets);
 #endif
+#if REGION <= REGION_JAPAN
     /* @hack spelling: to, i and count set in their declarations, and the loop
      * a do, which sets the loop up in the image's order; as a for over
      * SCROLL_UVS with to set before it, 128 of 130 words differ */
+#else
+    /* @hack spelling: to, count and i set in that order after from, and the
+     * loop a do, which sets the loop up in the image's order; as a for over
+     * SCROLL_UVS with to set before it, 128 of 130 words differ */
+#endif
     do {
         tex_u = (Sint16)from->color / 8;
         tex_v = (Sint16)(from->color >> 16);
@@ -3790,7 +4158,12 @@ void flap02_start(struct task *task)
 static void flap_add_world(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION <= REGION_JAPAN
     NJS_OBJECT *shape = sky_deck_models[work->submode].world;
+#else
+    NJS_OBJECT *shape =
+        sky_deck_models[(work->submode * MODEL_COLUMNS) + MODEL_WORLD];
+#endif
     NJS_OBJECT *world;
 
     MODEL_VARS(work)->world = world = world_object_alloc();

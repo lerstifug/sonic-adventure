@@ -174,7 +174,9 @@ its area in whole sectors, so a file of more than 16 KB would write over the
 next area: a read to area 0, 1 or 2 runs into area 3, 4 or 5. The contract
 holds no size of a texture texture_load_pvm reads either. On texture.c's
 non-matching side, texture_load_pvm reads each file into its whole sectors
-just below WORK_AREA_END, so the read ends where the heap starts.
+just below WORK_AREA_END, so the read ends where the heap starts. The
+contract reads those statements, and texture_load_prs_file's, as
+TEXTURE_READS gives them, and event_load's zeroing, as EVENT_ZEROING does.
 
 contract() gives the contract, from config/'s tables and the sources
 SOURCES names, and its docstring lists how it fails. check() holds a link's
@@ -187,8 +189,9 @@ from collections import namedtuple
 from pathlib import Path
 
 import csource
+import regions
 from config import Config
-from images import ZEROED, files
+from images import ZEROED, files, home
 from tables import aligned, hexa, named
 from tool import fail
 
@@ -218,7 +221,7 @@ MACROS = {LOADER_H: ('SECTOR_SIZE', 'WORK_AREA_END', *LOADER_AREAS),
           LOADER_C: ('FIELD_AREA', 'TIKAL_AREA', 'EXTRA_AREA'), PLAY_C: ('EVENT_MODULE', 'EVENT_MODULE_SIZE'),
           STRT2_C: ('STACK_BOTTOM', 'STACK_TOP'), SBINIT_C: ('HEAP_SIZE',), LOADER_SBINIT_C: ('HEAP', 'HEAP_SIZE'),
           SHINOBI_H: ('BUD_CAPACITY_1MB', 'BUD_WORK_GAP'), DOWNLOAD_C: ('MODEL_A_BUFFER', 'MODEL_B_BUFFER'),
-          STREAM_C: ('STREAM_WORK', 'MUSIC_WORK_SIZE', 'VOICE_WORK_SIZE'), MOVIE_C: ('WORK', 'WORK_SIZE'),
+          STREAM_C: ('STREAM_WORK', 'MUSIC_WORK_SIZE', 'VOICE_WORK_SIZE'), MOVIE_C: ('WORK',),
           RECORDER_H: ('DEMO_RECORDING',)}
 # cast.c, whose cast_load reads the movie's textures
 CAST_C = Path('modules/movie/cast.c')
@@ -250,7 +253,7 @@ SOURCES = (*MACROS, CAST_C, DEMO_C, STAGE_C, TEXTURE_C, ICECAP_C, CASINO_C, CASI
 # PRS file, named by a literal, to a macro. FILE_READ matches a read by
 # loader_read, loader_read_set or loader_read_camera of a file, named by a
 # literal or a variable, to a macro or a variable.
-PRS_READ = re.compile(r'loader_read_prs\("([^"]+)",\s*([A-Z]\w*)\)')
+PRS_READ = re.compile(r'loader_read_prs\((?:"([^"]+)"|([A-Z]\w*)),\s*([A-Z]\w*)\)')
 FILE_READ = re.compile(r'loader_read(?:_set|_camera)?\((?:"[^"]*"|[a-z]\w*),\s*(\w+)\)')
 # a call of any function whose name starts with loader_read or gdFsRead.
 # cases() takes each as a read, and fails on one in neither form above.
@@ -293,6 +296,29 @@ BANKS = {'EROBO': (('EROBO.PB', 301560), ('EROBO.NB', 295156)), 'E101R': (('E101
 # so the largest cast texture's room is the cast's. texture_load_pvm reads
 # a file into its room just below WORK_AREA_END, where the heap starts.
 ROOM_DEFINITION = '#define FILE_ROOM(size) (SECTORS(size) * SECTOR_SIZE)'
+# the statements of texture.c's two readers that read a texture's file, by
+# each one's definition. Each must run on the non-matching side of an #ifdef
+# NONMATCHING, in this order: a count of the file's sectors, a room of
+# FILE_ROOM bytes just below the area's end, and a read of the sectors
+# there. Neither reader may write file or sectors elsewhere but on the
+# matching side. load_prs, which texture_load_pvm calls, reads below
+# WORK_AREA_END, and texture_load_prs_file below WORK_AREA
+TEXTURE_READS = {
+    'static Sint32 load_prs(char *name, NJS_TEXLIST *texlist)': (
+        'sectors = SECTORS(size);', 'file = WORK_AREA_END - FILE_ROOM(size);',
+        'loader_must_read_tries(gdfs, path, sectors, file, TRIES);'),
+    'Sint32 texture_load_prs_file(char *name, NJS_TEXLIST *texlist)': (
+        'sectors = SECTORS(size);', 'file = WORK_AREA - FILE_ROOM(size);',
+        'loader_must_read_tries(gdfs, name, sectors, file, TRIES);')}
+# a write to a texture reader's file or sectors
+ROOM_WRITE = re.compile(r'(?<![\w.>])(?:file|sectors)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)|(?:\+\+|--)\s*(?:file|sectors)\b'
+                        r'|(?<![\w.>])(?:file|sectors)\s*(?:\+\+|--)')
+# play.c's event_load, and the statements of its zeroing of the
+# EVENT_MODULE_SIZE bytes from EVENT_MODULE, which must run in this order
+# outside any conditional
+EVENT_LOAD = 'void event_load(int number)'
+EVENT_ZEROING = ('word = (int *)EVENT_MODULE;', 'for (i = EVENT_MODULE_SIZE / 4; i != 0; i--) {', '*word++ = 0;',
+                 '}')
 # the work past an image's end, by image. Each gives the word the image's
 # bounds hold, whose value rounded up to WORK_ALIGNMENT is the work's
 # start. Each gives the work's kind too: 'backup' for the backup library's,
@@ -320,6 +346,13 @@ RECORDS = {
     'movie': (('P', 'modules/movie/entry.src', 'P', 'movie_entry', 0, None),),
     'advertise': (('DHEAD', 'modules/advertise/advertise.c', '.data', 'advertise_entries', 0, 12),),
     'summary': (('DHEAD', 'modules/summary/summary.c', '.data.summary_entries', 'summary_entries', 0, 36),),
+}
+LATER_RECORDS = {
+    '1st_read': (
+        START_SYS_RECORD, ('DSGLH', 'sdk/shinobi/ov_main.c', '.data', 'ovg_libhdl', 0x40, 32),
+        ('DSGLH', 'sdk/shinobi/gdfs.c', '.data.gdg_fs_libhdl', 'gdg_fs_libhdl', 0x60, 32),
+        ('DSGLE', 'sdk/shinobi/strt1.src', 'DSGLE', '_startof_DSGLE', 0x80, None)),
+    'alertwnd': (('DHEAD', 'modules/alertwnd/card_notice.c', '.data.alertwnd_entries', 'alertwnd_entries', 0, 24),),
 }
 # an event's one record, its head, with the event's name for {image}
 EVENT_HEAD = ('DHEAD', 'events/{image}/head.c', '.data', '{image}_head', 0, 8)
@@ -432,6 +465,32 @@ def conditions(text, path):
     if held:
         fail(f'{path}: leaves {held[-1][0]} open')
     return found
+
+
+def body(path, definition):
+    """The statements of the function in the C at path whose definition's
+    line is definition, as csource.code() gives them, each with the
+    conditionals it lies in, as conditions() gives them. A statement is a
+    line of the body less its indent: from the line past the one that opens
+    the body, {, to the first that closes it, } at the line's start. A
+    function the file doesn't define so once fails, naming path."""
+    text = csource.code(path)
+    held, lines = conditions(text, path), text.split('\n')
+    opened = [number + 2 for number in range(len(lines) - 1) if (lines[number], lines[number + 1]) == (definition, '{')]
+    end = next((number for number in range(opened[0], len(lines)) if lines[number] == '}'), None) if opened else None
+    if len(opened) != 1 or end is None:
+        fail(f"{path}: defines {definition} other than once, with its body's braces at the line's start, which the "
+             'memory contract reads')
+    return [(lines[number].strip(), held[number]) for number in range(opened[0], end)]
+
+
+def runs(statements, run, held):
+    """Whether statements, as body() gives them, hold run, statements in
+    order, once each, one after another and each in the conditionals
+    held."""
+    found = [at for at in range(len(statements) - len(run) + 1)
+             if [text for text, _ in statements[at:at + len(run)]] == list(run)]
+    return len(found) == 1 and all(each == held for _, each in statements[found[0]:found[0] + len(run)])
 
 
 def calls(path, function, pattern):
@@ -656,6 +715,42 @@ def cases(function):
     spans += [(case_labels[-1].end(), close)] if case_labels else []
     targets = {target[1]: (target.end(), high) for low, high in spans
                for target in re.compile(r'^[ \t]*([a-z_]\w*)[ \t]*:(?!:)', re.M).finditer(code, low, high)}
+    loader_defs = definitions(LOADER_C)
+
+    def prs_read_tuple(match):
+        if match[1] is not None:
+            return match[1], match[3]
+        name, seen = match[2], set()
+        while True:
+            if re.fullmatch(r'TEXT_\d+', name) and f'{name}_LENGTH' in loader_defs:
+                if re.fullmatch(r'(SET|CAMERA)_AREA_[0-5]', match[3]):
+                    return name, match[3]
+                fail(f'{where(match.start())} reads disc text {match[2]} into {match[3]}, '
+                     'which the memory contract requires to name a literal image file')
+            if name not in loader_defs:
+                fail(f'{where(match.start())} reads macro {name}, which {LOADER_C} does not define')
+            if name in seen:
+                fail(f'{where(match.start())} reads macro {match[2]}, whose definition in {LOADER_C} loops')
+            seen.add(name)
+            val = loader_defs[name].strip()
+            if lit := re.fullmatch(r'"([^"]+)"', val):
+                return lit.group(1), match[3]
+            if re.fullmatch(r'[A-Z]\w*', val):
+                name = val
+                continue
+            fail(f'{where(match.start())} reads macro {match[2]}, whose definition in {LOADER_C} is not a string '
+                 'literal')
+
+    def tail_sets(segment):
+        # Unconditional top-level constant area assignments preceding a read in a reached tail.
+        found_sets = {}
+        if '{' in segment or '}' in segment or re.search(r'\b(?:if|else|switch|while|for)\b', segment):
+            return found_sets
+        for stmt in segment.split(';'):
+            if assigned := re.fullmatch(r'\s*([a-z]\w*)\s*=\s*([A-Z]\w*)\s*', stmt):
+                found_sets.setdefault(assigned[1], set()).add(assigned[2])
+        return found_sets
+
     found, labels = [], []
     for label, (low, high) in zip(case_labels, spans):
         labels.append(label[1] or 'default')
@@ -664,8 +759,10 @@ def cases(function):
         writes = list(WRITE.finditer(code, low, high))
         for write in writes:
             if write.start() >= first_label:
-                fail(f'{where(write.start())} writes {write[1] or write[2]} past a label, which a goto can reach from '
-                     "a case whose areas the memory contract doesn't give the write")
+                variable = write[1] or write[2]
+                if not re.compile(rf'{variable}\s*=\s*(?:[A-Z]\w*|"[^"]*")\s*;').match(code, write.start()):
+                    fail(f'{where(write.start())} writes {variable} past a label, which a goto can reach from '
+                         "a case whose areas the memory contract doesn't give the write")
         for read in taking(PRS_READ, first_label, high):
             fail(f'{where(read.start())} reads {read[1]} past a label, which a goto can reach from a case whose state '
                  "the memory contract doesn't give the read")
@@ -683,20 +780,36 @@ def cases(function):
             if jump[1] not in reached:
                 reached.append(jump[1])
                 jumps += GOTO.finditer(code, *targets[jump[1]])
-        taken = taking(FILE_READ, low, high) + [read for target in reached for read in taking(FILE_READ,
-                                                                                            *targets[target])]
-        sets = {}
+        own_reads = [(low, False, read) for read in taking(FILE_READ, low, high)]
+        tail_reads = [(targets[target][0], True, read) for target in reached
+                      for read in taking(FILE_READ, *targets[target])]
+        taken = [read for _, _, read in own_reads + tail_reads]
+        own_sets = {}
         for variable, area in re.findall(r'\b([a-z]\w*)\s*=\s*([A-Z]\w*)\s*;', part):
-            sets.setdefault(variable, set()).add(area)
-        for read in taken:
-            if read[1][0].islower() and read[1] not in sets:
-                fail(f"{where(read.start())} reads to {read[1]}, which case {labels[-1]} doesn't set to an area")
+            own_sets.setdefault(variable, set()).add(area)
+        read_areas = set()
+        for piece_low, is_tail, read in own_reads + tail_reads:
+            if read[1][0].islower():
+                available = {}
+                if is_tail:
+                    for variable, area_set in own_sets.items():
+                        available.setdefault(variable, set()).update(area_set)
+                    for variable, area_set in tail_sets(code[piece_low:read.start()]).items():
+                        available.setdefault(variable, set()).update(area_set)
+                else:
+                    for variable, area in re.findall(r'\b([a-z]\w*)\s*=\s*([A-Z]\w*)\s*;', code[low:read.start()]):
+                        available.setdefault(variable, set()).add(area)
+                if read[1] not in available:
+                    fail(f"{where(read.start())} reads to {read[1]}, which case {labels[-1]} doesn't set to an area")
+                read_areas.update(available[read[1]])
+            else:
+                read_areas.add(read[1])
         for write in writes:
             variable = write[1] or write[2]
             if variable in {read[1] for read in taken} and not re.compile(rf'{variable}\s*=\s*[A-Z]\w*\s*;').match(
                     code, write.start()):
                 fail(f"{where(write.start())} writes {variable} in a form the memory contract doesn't read")
-        reads = [read.groups() for read in taking(PRS_READ, low, high)]
+        reads = [prs_read_tuple(read) for read in taking(PRS_READ, low, high)]
         ended = re.search(r'(?:^|[;}])\s*(?:[a-z_]\w*\s*:\s*)*(?:goto\s+\w+|return|break)\s*;\s*$', part)
         if not (ended and part.count('{') == part.count('}')) and part.strip() and high != close:
             fail(f"{where(label.start())}'s case {labels[-1]} can fall into the next with a statement, which the "
@@ -705,7 +818,7 @@ def cases(function):
             fail(f"{where(label.start())}'s case {labels[-1]} reads a file and no PRS file, which the memory contract "
                  "doesn't read")
         if reads:
-            found.append((labels, reads, sorted({area for read in taken for area in sets.get(read[1], {read[1]})})))
+            found.append((labels, reads, sorted(read_areas)))
         if part.strip():
             labels = []
     return found
@@ -819,6 +932,11 @@ def contract(images):
     - a cast_load whose textures aren't those CAST gives sizes for;
     - a texture.c that defines or undefines FILE_ROOM other than once, as
       ROOM_DEFINITION, on the non-matching side of an #ifdef NONMATCHING;
+    - a texture reader of TEXTURE_READS that reads its file other than as
+      its statements there, as body() and runs() find them, or that
+      writes file or sectors elsewhere but on the matching side;
+    - an event_load that zeroes EVENT_MODULE other than as EVENT_ZEROING,
+      outside any conditional;
     - a field of MESSAGES whose symbols.txt gives no field_messages;
     - a PRS file loader.c or ICECAP_C reads to an area no source the
       contract reads gives;
@@ -858,8 +976,36 @@ def contract(images):
     areas['stream work'] = Owner('stream work', physical(stream['STREAM_WORK']), physical(stream['STREAM_WORK'])
                                  + stream['MUSIC_WORK_SIZE'] + stream['VOICE_WORK_SIZE'])
     # modules/movie/movie.c's work, where Sofdec's player decodes and where
-    # texture_load_prs_file decodes the cast's textures
-    areas['movie work'] = Owner('movie work', physical(movie['WORK']), physical(movie['WORK']) + movie['WORK_SIZE'])
+    # texture_load_prs_file decodes the cast's textures. JP defines WORK_SIZE;
+    # US/EU compute it via mwPlyCalcWorkSofdec(SFD, MAX_BPS, MAX_WIDTH,
+    # MAX_HEIGHT, POOL_FRAMES)
+    if 'WORK_SIZE' in movie:
+        movie_work_size = movie['WORK_SIZE']
+    elif all(k in movie for k in ('MAX_BPS', 'MAX_WIDTH', 'MAX_HEIGHT', 'POOL_FRAMES')):
+        movie_work_setup = (
+            'movie_params.ftype = MWD_PLY_FTYPE_SFD;',
+            'movie_params.dtype = MWD_PLY_DTYPE_AUTO;',
+            'movie_params.max_bps = MAX_BPS;',
+            'movie_params.max_width = MAX_WIDTH;',
+            'movie_params.max_height = MAX_HEIGHT;',
+            'movie_params.nfrm_pool_wk = POOL_FRAMES;',
+            'movie_params.wksize = mwPlyCalcWorkSofdec(',
+            'movie_params.ftype, movie_params.max_bps, movie_params.max_width,',
+            'movie_params.max_height, movie_params.nfrm_pool_wk);',
+            'movie_params.work = WORK;',
+        )
+        if not runs(body(MOVIE_C, 'int movie_main(int list)'), movie_work_setup, ()):
+            fail(f'{MOVIE_C}: movie_main computes movie_params.wksize other than by mwPlyCalcWorkSofdec on '
+                 'MAX_BPS, MAX_WIDTH, MAX_HEIGHT and POOL_FRAMES')
+        bps, width, height, frames = movie['MAX_BPS'], movie['MAX_WIDTH'], movie['MAX_HEIGHT'], movie['POOL_FRAMES']
+        stream_sz = (((bps // 8) + 2048) // 2048) * 2048
+        chroma_w = (((width // 2) + 31) // 32) * 32
+        refs = (((width * height) + (chroma_w * (height // 2) * 2)) * 2) + 32
+        pool = (frames * (width * height * 3 // 2)) + 32
+        movie_work_size = stream_sz + 0x10000 + (stream_sz - 0x10000) + 0x12000 + refs + pool + 0x12000 + (0x80a0 + 32) + 32
+    else:
+        fail(f'{MOVIE_C}: gives no number for WORK_SIZE, which the memory contract reads')
+    areas['movie work'] = Owner('movie work', physical(movie['WORK']), physical(movie['WORK']) + movie_work_size)
     recording = physical(given[RECORDER_H]['DEMO_RECORDING'])
     areas['DEMO_RECORDING'] = Owner('DEMO_RECORDING', recording, recording + RECORDING_SIZE)
     textures = sorted({file for file, in calls(CAST_C, 'texture_load_prs_file', r'"([^"]+)",\s*&\w+')})
@@ -869,10 +1015,28 @@ def contract(images):
     text = csource.code(TEXTURE_C)
     room_lines = [(line.strip(), held) for line, held in zip(text.split('\n'), conditions(text, TEXTURE_C))
                   if re.match(r'\s*#\s*(?:define|undef)\s+FILE_ROOM\b', line)]
-    if [line for line, held in room_lines if held == ('#ifdef NONMATCHING',)] != [ROOM_DEFINITION] or any(
-            held not in (('#ifdef NONMATCHING',), ('#ifdef NONMATCHING #else',)) for _, held in room_lines):
-        fail(f'{TEXTURE_C}: defines FILE_ROOM other than once, as {ROOM_DEFINITION}, on the non-matching side of an '
-             "#ifdef NONMATCHING: the room the memory contract gives a texture's read")
+    if regions.chosen() == 'jp':
+        if ([line for line, held in room_lines if held == ('#ifdef NONMATCHING',)] != [ROOM_DEFINITION]
+                or any(held not in (('#ifdef NONMATCHING',), ('#ifdef NONMATCHING #else',))
+                       for _, held in room_lines)):
+            fail(f'{TEXTURE_C}: defines FILE_ROOM other than once, as {ROOM_DEFINITION}, on the non-matching side of '
+                 "an #ifdef NONMATCHING: the room the memory contract gives a texture's read")
+    elif [line for line, held in room_lines if held == ()] != [ROOM_DEFINITION] or len(room_lines) != 1:
+        fail(f'{TEXTURE_C}: defines FILE_ROOM other than once, unconditionally as {ROOM_DEFINITION}: '
+             "the room the memory contract gives a texture's read")
+    # the reads whose rooms FILE_ROOM gives, and the zeroing the event's
+    # owner below takes from EVENT_MODULE_SIZE
+    for definition, run in TEXTURE_READS.items():
+        statements = body(TEXTURE_C, definition)
+        written = [text for text, held in statements if ROOM_WRITE.search(text)
+                   and held != ('#ifdef NONMATCHING #else',)]
+        if not runs(statements, run, ('#ifdef NONMATCHING',)) or sorted(written) != sorted(run[:2]):
+            fail(f"{TEXTURE_C}: {definition} reads a texture other than as {' '.join(run)} on the non-matching side "
+                 'of an #ifdef NONMATCHING, with no other write to file or sectors but on the matching side: the read '
+                 "of a file's whole sectors to the room the memory contract gives it")
+    if not runs(body(PLAY_C, EVENT_LOAD), EVENT_ZEROING, ()):
+        fail(f"{PLAY_C}: {EVENT_LOAD} zeroes EVENT_MODULE other than as {' '.join(EVENT_ZEROING)} outside any "
+             "conditional: the bytes the memory contract gives the event's zeroing")
     # the cast's room: the largest texture's whole sectors, just below
     # WORK_AREA
     work_area = areas['work'].start
@@ -883,9 +1047,10 @@ def contract(images):
     anchored = {}
     for image, (_, size) in MESSAGES.items():
         if image in images:
-            table = {name: address for address, name in named(Path('config', image, 'symbols.txt'))}
+            symbols = home(image) / 'symbols.txt'
+            table = {name: address for address, name in named(symbols)}
             if 'field_messages' not in table:
-                fail(f'config/{image}/symbols.txt: gives no address for field_messages, an anchor of the memory '
+                fail(f'{symbols}: gives no address for field_messages, an anchor of the memory '
                      'contract')
             anchored[image] = {'field_messages': table['field_messages']}
             start = physical(table['field_messages'])
@@ -914,7 +1079,8 @@ def contract(images):
     # each read of an image but 1ST_READ.BIN, as (image, reader,
     # destination). The boot ROM reads 1ST_READ.BIN to no place a source
     # gives.
-    image_reads = [('advertise', 'main.c', places['MODULE_AREA']), ('summary', 'main.c', places['MODULE_AREA']),
+    image_reads = [('advertise', 'main.c', places['MODULE_AREA']), ('alertwnd', 'main.c', places['MODULE_AREA']),
+                   ('summary', 'main.c', places['MODULE_AREA']),
                    ('movie', "movie.c's movie_play", physical(first_read_symbols.get('movie_entry', 0))),
                    ('loader', 'main.c', physical(first_read_symbols.get('loader_buffer', 0)))]
     image_reads += [(names[file.lower()], who, places[dest]) for who, file, dest in prs_reads
@@ -929,7 +1095,7 @@ def contract(images):
     # the demos that play recorded pads, the events a stage's acts load, and
     # the areas demo_advance reads the recordings to
     recorded, act_events = recorded_demos(), stage_events()
-    recordings = sorted({dest for dest, in calls(DEMO_C, 'loader_read_file', r'"[^"]+",\s*(\w+)')})
+    recordings = sorted({dest for dest, in calls(DEMO_C, 'loader_read_file', r'(?:"[^"]+"|[A-Z]\w*),\s*(\w+)')})
     unstaged = [stage for stage in dict.fromkeys(stage for stage, _, _ in recorded)
                 if not any(stage in labels for labels, _, _ in staged)]
     if unstaged:
@@ -958,6 +1124,7 @@ def contract(images):
                      main + ['work', 'stream work', 'advertise work'], False),
                State("a demo's start", {'1st_read': 'whole', 'advertise': 'whole'},
                      main + ['work', 'stream work', 'advertise work', *recordings], False, True, apart=True),
+               State('the alert window', {'1st_read': 'whole', 'alertwnd': 'whole'}, main + ['work', 'stream work'], False),
                State('the summary', {'1st_read': 'whole', 'summary': 'whole'}, main + ['work', 'stream work'], False),
                State('the movie', {'1st_read': 'whole', 'movie': 'read'}, main + ['movie work', 'cast room'], False),
                State('the hand-off', {'1st_read': 'whole', 'loader': 'file'}, main, False, apart=True),
@@ -1139,6 +1306,8 @@ def records(image, events):
     other image's records are those RECORDS gives it, or none."""
     if image in events:
         return (tuple(field.format(image=image) if isinstance(field, str) else field for field in EVENT_HEAD),)
+    if regions.chosen() != 'jp' and image in LATER_RECORDS:
+        return LATER_RECORDS[image]
     return RECORDS.get(image, ())
 
 

@@ -1,27 +1,39 @@
+#if REGION <= REGION_JAPAN
 /* spikes and bubbles. O TOGE is a grid of spikes that rise out of their
  * holes and sink back, over and over. under water, O BUBBLE lets go a big
  * bubble at once and then every 601 steps. a player who touches one takes
  * a breath from it. O BUBBLES lets out a stream of small ones */
+#else
+/* spikes. O TOGE is a grid of spikes that rise out of their holes and sink
+ * back, over and over. the bubbles that once shared this file are
+ * bubble.c's: in US they are an object of their own */
+#endif
 #include <ninja.h>
 #include <sg_xpt.h>
 #include <stdlib.h>
 
 #include "collision/collision.h"
 #include "collision/ground.h"
+#if REGION <= REGION_JAPAN
 #include "collision/mesh.h"
 #include "collision/polygon.h"
+#endif
 #include "collision/world.h"
 #include "debug/editor.h"
 #include "draw/draw.h"
 #include "draw/model.h"
+#if REGION <= REGION_JAPAN
 #include "object/common.h"
+#endif
 #include "object/helpers.h"
 #include "object/models.h"
 #include "object/placement.h"
 #include "object/toge_bubble.h"
 #include "player/player.h"
+#if REGION <= REGION_JAPAN
 #include "system/frame.h"
 #include "system/math.h"
+#endif
 #include "system/task.h"
 #include "system/texlists.h" /* NOLINT(misc-include-cleaner) */
 #include "system/texture.h"
@@ -229,6 +241,7 @@ static void toge_draw_grid(struct task_work *work)
     draw_attr_restore();
 }
 
+#if REGION <= REGION_JAPAN
 #define BIG_BUBBLE_STEPS 600
 /* the most a bubble lives: frames for a small one, which moves only on a
  * frame's first step, and steps for a big one */
@@ -699,6 +712,9 @@ static void bubble_stream_step(struct task *task)
     Float chance;
     struct bubble *bubble;
     int i;
+#ifdef NONMATCHING
+    Float scale;
+#endif
 
     if (placement_try_leave_by(task, SQUARE(work->range + LEAVE_DISTANCE))) {
         return;
@@ -733,6 +749,45 @@ static void bubble_stream_step(struct task *task)
         }
         bubble_stream_draw(task);
     }
+#ifdef NONMATCHING
+    /* the stream has no callback, and its bubbles sway and rise on a
+     * frame's first step alone, ahead of its draw. step 1 draws each live
+     * bubble half its rise on, halfway to where the next first step lifts
+     * it, where port.h's FRAME_DRAWS says. its sway takes rand(), so its x
+     * and z stay as the frame left them. a bubble no first step has swayed
+     * has no x or z yet, and still its whole life, since a first step
+     * spends a frame of each live bubble's ahead of its sway. so step 1
+     * draws no bubble with its whole life, and one step 1 starts shows
+     * first on the next first step, as at 30 fps. its sprites stand for
+     * step 0's, so the pass replays none of them. each draw sets
+     * bubble_sprite's place and scale before it draws, and the material
+     * and the blending go back as bubble_stream_draw leaves them */
+    else if (FRAME_DRAWS()) {
+        present_untimed(TRUE);
+        njColorBlendingMode(NJD_SOURCE_COLOR, NJD_COLOR_BLENDING_SRCALPHA);
+        njColorBlendingMode(NJD_DESTINATION_COLOR, NJD_COLOR_BLENDING_ONE);
+        njSetConstantMaterial(&bubble_material);
+        bubble = work->live;
+        for (i = work->count; i > 0 && bubble != NULL; i--) {
+            if (bubble->life != BUBBLE_LIFE) {
+                scale = bubble->size * SPRITE_SCALE;
+                bubble_sprite.p = bubble->pos;
+                bubble_sprite.p.y += bubble->rise * 0.5F;
+                bubble_sprite.sx = scale;
+                bubble_sprite.sy = scale;
+                njDrawSprite3D(&bubble_sprite, 0,
+                               NJD_SPRITE_COLOR | NJD_SPRITE_SCALE |
+                                   NJD_SPRITE_ALPHA);
+            }
+            bubble = bubble->next;
+        }
+        njSetConstantMaterial(&bubble_no_material);
+        njColorBlendingMode(NJD_SOURCE_COLOR, NJD_COLOR_BLENDING_SRCALPHA);
+        njColorBlendingMode(NJD_DESTINATION_COLOR,
+                            NJD_COLOR_BLENDING_INVSRCALPHA);
+        present_untimed(FALSE);
+    }
+#endif
     if (placement_editing(task)) {
         if (work->max > 0.99F) {
             bubble_stream_free(work);
@@ -954,9 +1009,24 @@ static void bubble_sway(int kind, NJS_POINT3 *pos, Angle *turn, Float radius,
 static void bubble_draw_sprite(NJS_POINT3 *pos, NJS_ARGB *color, Float width,
                                Float height)
 {
+#ifdef NONMATCHING
+    /* a big bubble and a burst's drops each move and then draw. a burst has
+     * no callback, so the second picture's pass would replay its step 0
+     * drops, and a big bubble that a split frame's step 1 lets go drew
+     * nothing on step 0, so the pass calls no callback of it. so each draws
+     * on step 1 too, where port.h's FRAME_DRAWS says, between
+     * present_untimed's begin and end. its sprites are the second picture's
+     * own, and stand for those its task drew on step 0. bubble_sprite's
+     * place and scale are set ahead of each draw, which reads them alone */
+    if (!FRAME_DRAWS()) {
+        return;
+    }
+    present_untimed(TRUE);
+#else
     if (frame_step) {
         return;
     }
+#endif
     if (color == NULL) {
         color = &bubble_material;
     }
@@ -967,6 +1037,9 @@ static void bubble_draw_sprite(NJS_POINT3 *pos, NJS_ARGB *color, Float width,
     njDrawSprite3D(&bubble_sprite, 0,
                    NJD_SPRITE_COLOR | NJD_SPRITE_SCALE | NJD_SPRITE_ALPHA);
     njSetConstantMaterial(&bubble_no_material);
+#ifdef NONMATCHING
+    present_untimed(FALSE);
+#endif
 }
 
 /* find the nearest surface above x, y, z and the nearest ground below it.
@@ -1097,6 +1170,13 @@ static void bubble_burst_create(NJS_POINT3 *pos, Float size, Float surface)
         i = BURST_DROPS;
         task->extra = drop;
         task->motion = (struct task_motion *)burst;
+#ifdef NONMATCHING
+        /* bubble_destroy, which releases nothing. no picture
+         * replays the draws of a task deleted with a destructor. so a burst
+         * that ends on a split frame's step 1 is gone from the second
+         * picture, as its step 1 left it */
+        task->destructor = bubble_destroy;
+#endif
         burst->alpha = 1.0F;
         burst->surface = surface;
         do {
@@ -1292,3 +1372,5 @@ static void bubble_ripple_draw(struct task *task)
 static void bubble_ripple_destroy(struct task *task)
 {
 }
+
+#endif

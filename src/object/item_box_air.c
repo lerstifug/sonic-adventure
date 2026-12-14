@@ -295,6 +295,24 @@ static void item_box_air_draw(struct task *task)
 {
     struct task_work *work = task->work;
 
+#ifdef NONMATCHING
+    /* the draw reads the panel's turn and the box's two scales from the
+     * box's record, and the step moves them after the draw. a split frame
+     * is a frame of play shown as two pictures. its second follows the
+     * frame's last step and draws the box by this callback, so it would
+     * show the turn the next first picture shows. present_read names the
+     * three, so that the second picture draws them as the last step's draw
+     * would have, and each picture shows a new turn */
+    {
+        struct item_box_air *box = EXTRA(task)->box;
+
+        if (box != NULL) {
+            present_read(task, &box->panel_ang,
+                         sizeof(box->panel_ang) + sizeof(box->burst) +
+                             sizeof(box->grow));
+        }
+    }
+#endif
     if (!draw_in_view(work->pos.x, work->pos.y, work->pos.z, 20.0F)) {
         return;
     }
@@ -326,10 +344,14 @@ static void item_box_air_draw(struct task *task)
     njPopMatrix(1);
 }
 
-/* a record from the heap, zeroed, or NULL when the heap has no room */
+/* a record from the heap, zeroed. it clears the record unchecked, so with no
+ * room on the heap it writes through null, and then returns null */
 static struct item_box_air *item_box_air_alloc(void)
 {
     struct item_box_air *box;
+#if REGION > REGION_JAPAN
+    Uint8 *bytes;
+#endif
     int i;
 
     /* @hack redundant: the new record tested to no effect, which keeps the
@@ -337,10 +359,17 @@ static struct item_box_air *item_box_air_alloc(void)
      * bytes short and 17 of its 23 words differ */
     if ((box = heap_alloc(sizeof(*box))) != NULL) {
     }
+#if REGION <= REGION_JAPAN
     /* NOLINTNEXTLINE(clang-diagnostic-sign-compare) */
     for (i = 0; i < sizeof(*box); i++) {
         ((Uint8 *)box)[i] = 0;
     }
+#else
+    bytes = (Uint8 *)box;
+    for (i = 0; i < (int)sizeof(*box); i++) {
+        bytes[i] = 0;
+    }
+#endif
     return box;
 }
 
@@ -352,6 +381,16 @@ static void item_box_air_lower_draw(NJS_OBJECT *object)
     draw_control_save();
     njControl3D(NJD_CONTROL_3D_OFFSET_MATERIAL);
     color.r = color.g = color.b = (1.0F - item_box_air_current->burst) * 0.25F;
+    /* @bug uninitialized: color's alpha goes unset. the draw stores blue,
+     * green and red (FMOV.S FR3,@(R0,R15) at 0x8c0610a2 to 0x8c0610aa) and
+     * passes the color at R15 plus 4 (ADD #4,R4 at 0x8c0610ae), whose
+     * alpha slot no store reaches. the offset material adds that alpha to
+     * the lower part's */
+#ifdef NONMATCHING
+    /* repairs the unset alpha the tag names: this side adds 0, so the lower
+     * part keeps its own alpha */
+    color.a = 0.0F;
+#endif
     njSetConstantMaterial(&color);
     njSimpleDrawObject(object);
     draw_control_restore();
@@ -371,10 +410,18 @@ static void item_box_air_panel_draw(NJS_OBJECT *object)
     draw_model(object->model);
 }
 
+#if REGION <= REGION_JAPAN
 /* grow the box in. once it has grown, a player's or an attack's touch
  * bursts it. the item is given when player 0 burst the box. in E-102's
  * game, or with Tails as player 0 and player 1 not Sonic, it is given
  * whatever burst the box */
+#else
+/* grow the box in. once it has grown, a player's or an attack's touch
+ * bursts it. the item is given when player 0 burst the box. in E-102's,
+ * Big's or Sonic's game, with Sonic as player 0 and Tails as player 1, or
+ * with Tails as player 0 and player 1 not Sonic, it is given whatever
+ * burst the box */
+#endif
 static void item_box_air_wait(struct task *task)
 {
     struct task_work *work = task->work;
@@ -390,6 +437,7 @@ static void item_box_air_wait(struct task *task)
             pos = work->pos;
             pos.y += 15.0F;
             snow_create(&pos, &item_box_air_puff_speed, 1.2F);
+#if REGION <= REGION_JAPAN
             if (item_kinds[item_box_air_current->kind].give != NULL &&
                 (work->collision->hit->owner == player_get_task(0) ||
                  get_character() == CHARACTER_E102 ||
@@ -398,6 +446,20 @@ static void item_box_air_wait(struct task *task)
                 item_kinds[item_box_air_current->kind].give(work);
                 item_show(item_box_air_current->kind);
             }
+#else
+            if (item_kinds[item_box_air_current->kind].give != NULL &&
+                (work->collision->hit->owner == player_get_task(0) ||
+                 get_character() == CHARACTER_E102 ||
+                 get_character() == CHARACTER_BIG ||
+                 get_character() == CHARACTER_SONIC ||
+                 (player_get_character(1) == CHARACTER_TAILS &&
+                  player_get_character(0) == CHARACTER_SONIC) ||
+                 (player_get_character(0) == CHARACTER_TAILS &&
+                  player_get_character(1) != CHARACTER_SONIC))) {
+                item_kinds[item_box_air_current->kind].give(work);
+                item_show(item_box_air_current->kind);
+            }
+#endif
             lockon_release(task);
             collision_free(work);
             /* @bug memory: the burst's shape reads 36 bytes past

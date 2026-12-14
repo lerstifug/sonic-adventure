@@ -252,12 +252,16 @@ int panel_fly(struct task_work *work, struct task_motion *motion,
     }
     up.x = up.z = 0.0F;
     up.y = player->consts.center_y + AIM_ABOVE;
+#ifdef NONMATCHING
+    zam_vec3_turn_yxz(next->ang.x, next->ang.y, next->ang.z, &up, &way);
+#else
     njPushMatrix(&_unit_matrix_);
     TURN(njRotateZ, next->ang.z);
     TURN(njRotateX, next->ang.x);
     TURN(njRotateY, next->ang.y);
     njCalcVector(NULL, &up, &way);
     njPopMatrix(1);
+#endif
     /* @hack spelling: the offset added last, which sums into FR2 (FADD FR3,FR2
      * at 0x8c061b96, 0x8c061bae and 0x8c061bca); with +=, SHC sums into FR3
      * and 6 of 383 words differ */
@@ -483,6 +487,7 @@ static void panel_spark_draw(struct task *task)
     njColorBlendingMode(NJD_DESTINATION_COLOR, NJD_COLOR_BLENDING_BOTHSRCALPHA);
 }
 
+#if REGION <= REGION_JAPAN
 static void panel_spark_step(struct task *task)
 {
     struct task_work *work = task->work;
@@ -493,6 +498,19 @@ static void panel_spark_step(struct task *task)
         panel_spark_draw(task);
     }
 }
+#else
+static void panel_spark_step(struct task *task)
+{
+    struct task_work *work = task->work;
+
+    /* US ends the spark a step sooner than Japan */
+    if (++work->tick >= (SPARK_FRAMES * 2) - 1) {
+        task_kill(task);
+    } else {
+        panel_spark_draw(task);
+    }
+}
+#endif
 
 static void panel_spark_start(struct task *task)
 {
