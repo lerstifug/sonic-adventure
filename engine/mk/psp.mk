@@ -245,4 +245,18 @@ $(PSP)/game/EBOOT.PBP: $(PSP)/main.elf
 	$(Q)$(PSPDEV)/bin/psp-prxgen $(PSP)/fixed.elf $(PSP)/main.prx
 	$(Q)$(PSPDEV)/bin/mksfoex 'Sonic Adventure' $(PSP)/PARAM.SFO
 	$(Q)$(PSPDEV)/bin/pack-pbp $@ $(PSP)/PARAM.SFO NULL NULL NULL NULL NULL $(PSP)/main.prx NULL > /dev/null
-psp: $(PSP)/game/EBOOT.PBP
+# The index of the disc's textures, which the console reads beside the
+# program: the host builds it from orig/'s disc by the same source as a
+# console's, for the PSP's heap has no room to build it at the first start
+# (engine/tools/textures_index.cpp)
+PSP_INDEX_SOURCES := engine/tools/textures_index.cpp engine/pc/pvr.cpp engine/pc/disc.cpp
+PSP_INDEX_FLAGS := -std=gnu++17 -O2 -DSA_SMALL -I$(ENGINE_INCLUDE) -Iengine/pc
+$(PSP)/textures_index: $(PSP_INDEX_SOURCES) engine/pc/pvr.h engine/pc/disc.h $(PSP_NEEDS)
+	@$(call status,c++,$@)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(CXX) $(PSP_INDEX_FLAGS) -o $@ $(PSP_INDEX_SOURCES)
+$(PSP)/game/textures.bin: $(PSP)/textures_index $(CONFIG)/SHA256SUMS
+	@$(call status,index,$@)
+	$(Q)mkdir -p $(@D)
+	$(Q)$< $(abspath orig) $(abspath $(@D))
+psp: $(PSP)/game/EBOOT.PBP $(PSP)/game/textures.bin
