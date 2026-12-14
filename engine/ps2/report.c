@@ -31,6 +31,19 @@
 
 extern unsigned long native_vsyncs;
 extern int _fio_io_sema;
+extern int ps2_interlaced;
+
+/* ps2sdk's debug text (init_scr) sets NTSC's 480i, which a line doubler or
+ * an upscaler shows soft: at 480p, the game's own mode, its 640 by 224
+ * shows each line twice (MAGV 1). the display is gsKit's for 480p (gs.cpp),
+ * DX 312 and MAGH 1, the 448 lines centred in 480 */
+static void scr_480p(void)
+{
+    SetGsCrt(0, 0x50, 0);
+    *(volatile uint64_t *)0x12000000 = 0xff62;             /* PMODE: circuit 2 */
+    *(volatile uint64_t *)0x12000090 = 0x1400;             /* DISPFB2: 640 wide at 0 */
+    *(volatile uint64_t *)0x120000a0 = 0x001bf4ff08833138; /* DISPLAY2: DX 312 DY 51 MAGH 1 MAGV 1, 1280 by 448 */
+}
 
 #define TAIL 22
 #define TAIL_WIDTH 100
@@ -199,6 +212,9 @@ void ps2_report_show(const char *why, const EE_RegFrame *frame)
     REG(0x10003c10) = 1;
     REG(0x10003000) = 1;
     init_scr();
+    if (!ps2_interlaced) {
+        scr_480p();
+    }
     scr_setCursor(0);
     scr_printf("\n  sa1: %s, at vsync %lu\n\n", why, native_vsyncs);
     if (frame) {
