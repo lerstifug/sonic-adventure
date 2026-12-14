@@ -3158,6 +3158,12 @@ void sa1_story_begin(int character, int section)
     int16_t seq = -1, number = (int16_t)section, entrance;
     uint16_t stage_act;
 
+    /* Eggman (1) and Tikal (4) have no story: the game's motion loader spins
+     * forever for them */
+    if (character < 0 || character > 7 || character == 1 || character == 4) {
+        fprintf(stderr, "sa1: character %d has no story\n", character);
+        return;
+    }
     save_load();
     story_enable();
     set_character((int16_t)character);
