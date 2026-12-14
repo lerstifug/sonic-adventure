@@ -481,14 +481,34 @@ static void stream_file_drop(void)
     }
 }
 
+static size_t read_file(FILE *file, long offset, size_t size);
+static void start(struct talk *talk, size_t size, int32_t wait_ms);
+
 static size_t read_bytes(const char *name, long offset, size_t size)
 {
-    FILE *file;
+    stream_file_drop();
+    return read_file(native_disc_file(name), offset, size);
+}
+
+/* a movie's ADX, a file of its own beside the program, which the PS2's
+ * movie.c splits from the SFD at the build: it streams as the music does */
+void sa1_adx_start_file(ADXT adxt, const char *path)
+{
+    if (adxt) {
+        stream_file_drop();
+        start((struct talk *)adxt, read_file(fopen(path, "rb"), 0, 0), READ_AHEAD_MS);
+    }
+}
+
+/* the head of file's stream at offset, size bytes long or to the file's end
+ * where size is 0, into bytes, the file kept in stream_file for the engine.
+ * a null file reads nothing */
+static size_t read_file(FILE *file, long offset, size_t size)
+{
     size_t got = 0;
     size_t head;
 
-    stream_file_drop();
-    if (!(file = native_disc_file(name))) {
+    if (!file) {
         return 0;
     }
     setvbuf(file, NULL, _IOFBF, STREAM_HEAD);

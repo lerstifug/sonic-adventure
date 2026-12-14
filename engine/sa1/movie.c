@@ -16,11 +16,23 @@
 #include "ninja/njkamui.h"
 #include "sa1.h"
 
+#ifdef _EE
+/* the PS2's IPU decodes a movie's video, which the build splits from its SFD
+ * with its ADX (engine/ps2/mpeg.c, engine/tools/movies_split.cpp) */
+int ps2_mpeg_open(const char *path, double *rate);
+const void *ps2_mpeg_next(int *width, int *height);
+void ps2_mpeg_close(void);
+void sa1_adx_start_file(ADXT adxt, const char *path);
+/* the texture format of the IPU's pictures, RGBA32 in 16 by 16 blocks, which
+ * the PS2's raster takes (engine/ps2/gs.cpp) */
+#define TEXFMT_PS2_BLOCKS 0x7f
+#else
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
 #define PL_MPEG_IMPLEMENTATION
 #include "pl_mpeg.h"
 #pragma clang diagnostic pop
+#endif
 
 /* a movie of the lists: its file and its fades, as MOVIE.BIN's movies */
 struct movie {
@@ -88,8 +100,14 @@ static const int lists[9][3] = {
 
 /* a movie as it plays: its pictures, by pl_mpeg, and its sound's file */
 struct player {
+#ifdef _EE
+    int opened;
+    char adx[48]; /* the sound's file, "" for none */
+    int width, height;
+#else
     plm_video_t *video;
     uint8_t *adx;
+#endif
     int pictures, decoded;
     double rate; /* pictures a second */
     ADXT talk;
@@ -101,11 +119,22 @@ struct player {
     int brights[SHOWN_FRAMES], covers[SHOWN_FRAMES];
 };
 
+#ifdef _EE
+/* the textures each picture takes in turn: a picture over 240 high goes in
+ * two bands, each of half its height, the lower drawn by band_strip, as the
+ * GS's memory holds one band's 32 bits at a time beside the screen's. the
+ * raster puts the upper out as the lower comes (engine/ps2/gs.cpp) */
+static NJS_TEXINFO movie_band_info[2];
+static NJS_TEXNAME movie_band_name[2];
+static NJS_TEXLIST movie_texlist = {movie_band_name, 1};
+static NJS_TEXTURE_VTX band_strip[4];
+#else
 /* the texture each picture takes in turn, in its texels */
 static uint16_t *texels;
 static NJS_TEXINFO movie_info;
 static NJS_TEXNAME movie_name;
 static NJS_TEXLIST movie_texlist = {&movie_name, 1};
+#endif
 
 /* the strip's corners: bottom left, top left, bottom right, top right */
 static NJS_TEXTURE_VTX strip[4];
@@ -136,6 +165,134 @@ void sa1_story_begin(int character, int section);
  * sa1_story_begin takes them. -1 for none */
 int native_target_story = -1, native_target_section;
 
+/* the strip's corners for a picture of w by h. it places a picture as
+ * rnv_disp.c's mwRnvCalcDef places one up to 320 by 240. a taller one shows at
+ * its own height. mwRnvCalcDef does so for heights of 241 to 320 and 361 to
+ * 480 */
+static void movie_strip(int w, int h)
+{
+    float tu, tv, su, sv, x, y, sx, sy;
+
+    tu = 0.25F / (float)w;
+    su = (float)(w - 1) / (float)w;
+    x = (640.0F - 2.0F * (float)w) / 2.0F;
+    sx = 2.0F * (float)(w - 1);
+    if (h <= 240) {
+        tv = 0.25F / (float)h;
+        sv = (float)(h - 1) / (float)h;
+        y = (480.0F - 2.0F * (float)h) / 2.0F;
+        sy = 2.0F * (float)(h - 1);
+    } else {
+        tv = 0.0F;
+        sv = 1.0F;
+        y = (480.0F - (float)h) / 2.0F;
+        sy = (float)h;
+    }
+    strip[0] = (NJS_TEXTURE_VTX){x, y + sy, 1.0F / 65536.0F, tu, tv + sv, 0};
+    strip[1] = (NJS_TEXTURE_VTX){x, y, 1.0F / 65536.0F, tu, tv, 0};
+    strip[2] = (NJS_TEXTURE_VTX){x + sx, y + sy, 1.0F / 65536.0F, tu + su, tv + sv, 0};
+    strip[3] = (NJS_TEXTURE_VTX){x + sx, y, 1.0F / 65536.0F, tu + su, tv, 0};
+}
+
+/* the sound's time in seconds, 0 until it starts */
+static double movie_time(const struct player *p, Sint32 *ncount, Sint32 *tscale)
+{
+    *ncount = 0;
+    *tscale = 1;
+    if (p->talk) {
+        ADXT_GetTime(p->talk, ncount, tscale);
+    }
+    return (double)*ncount / *tscale;
+}
+
+#ifdef _EE
+/* the movie's video, movies/NAME.m1v beside the program, and its sound,
+ * movies/NAME.adx, as the build splits them from the disc's NAME.SFD. the
+ * pictures are counted as they decode: the movie ends with its sound. it
+ * returns 0 where the video doesn't open */
+static int movie_open(struct player *p, const char *name)
+{
+    char path[48];
+    const char *dot = strrchr(name, '.');
+    int stem = dot ? (int)(dot - name) : (int)strlen(name);
+    FILE *sound;
+
+    snprintf(path, sizeof path, "movies/%.*s.m1v", stem, name);
+    if (!ps2_mpeg_open(path, &p->rate)) {
+        fprintf(stderr, "sa1: no movie at %s\n", path);
+        return 0;
+    }
+    p->opened = 1;
+    snprintf(p->adx, sizeof p->adx, "movies/%.*s.adx", stem, name);
+    if ((sound = fopen(p->adx, "rb"))) {
+        fclose(sound);
+    } else {
+        p->adx[0] = 0;
+    }
+    p->pictures = 1 << 30;
+    p->decoded = 0;
+    p->shown = -1;
+    return 1;
+}
+
+static void movie_close(struct player *p)
+{
+    if (p->opened) {
+        ps2_mpeg_close();
+    }
+    memset(p, 0, sizeof *p);
+}
+
+/* decode up to picture number, in the order they show: the IPU's picture
+ * goes to the texture as it is, its blocks the raster lays out. at the
+ * video's end the last picture stays */
+static void movie_picture(struct player *p, int number)
+{
+    const void *picture = NULL;
+    int w = 0, h = 0;
+
+    while (p->decoded <= number) {
+        if (!(picture = ps2_mpeg_next(&w, &h))) {
+            p->pictures = p->decoded;
+            break;
+        }
+        p->decoded++;
+    }
+    if (!picture) {
+        return;
+    }
+    int bands = h > 240 ? 2 : 1;
+    int band_h = h / bands;
+
+    p->width = w;
+    p->height = h;
+    if (p->shown >= 0) {
+        njReleaseTexture(&movie_texlist);
+    } else {
+        movie_strip(w, h);
+        if (bands == 2) {
+            /* the upper band to the picture's middle, the lower from it,
+             * each band's texture whole down its height */
+            float middle = (strip[1].y + strip[0].y) / 2.0F;
+
+            memcpy(band_strip, strip, sizeof strip);
+            strip[0].y = strip[2].y = middle;
+            strip[0].v = strip[2].v = 1.0F;
+            band_strip[1].y = band_strip[3].y = middle;
+            band_strip[1].v = band_strip[3].v = 0.0F;
+        }
+    }
+    movie_texlist.nbTexture = (Uint32)bands;
+    for (int i = 0; i < bands; i++) {
+        njSetTextureInfo(&movie_band_info[i], (Uint16 *)((uint8_t *)picture + (size_t)i * (size_t)band_h * (size_t)w * 4),
+                         NJD_TEXFMT_RECTANGLE | TEXFMT_PS2_BLOCKS, w, band_h);
+        njSetTextureName(&movie_band_name[i], &movie_band_info[i], MOVIE_INDEX + (Uint32)i,
+                         NJD_TEXATTR_TYPE_MEMORY | NJD_TEXATTR_GLOBALINDEX);
+    }
+    njLoadTexture(&movie_texlist);
+    p->shown = p->decoded - 1;
+}
+#else
 /* read name's file whole, and split it into the pictures and the ADX file.
  * p->adx is null where the sound's bytes hold no ADX file whole, since
  * ADXT_StartMem reads one to the length its header gives. it returns 0 where
@@ -246,16 +403,6 @@ static void movie_close(struct player *p)
     memset(p, 0, sizeof *p);
 }
 
-/* the sound's time in seconds, 0 until it starts */
-static double movie_time(const struct player *p, Sint32 *ncount, Sint32 *tscale)
-{
-    *ncount = 0;
-    *tscale = 1;
-    if (p->talk) {
-        ADXT_GetTime(p->talk, ncount, tscale);
-    }
-    return (double)*ncount / *tscale;
-}
 
 /* decode up to picture number, and write it to the texels in YUV422. each U
  * and V serves two rows, as the PowerVR's converter turns YUV420 to YUV422 */
@@ -295,33 +442,7 @@ static void movie_picture(struct player *p, int number)
     if (p->shown >= 0) {
         njReleaseTexture(&movie_texlist);
     } else {
-        float tu, tv, su, sv, x, y, sx, sy;
-
-        /* the strip places a picture as rnv_disp.c's mwRnvCalcDef places one
-         * up to 320 by 240. a taller one shows at its own height.
-         * mwRnvCalcDef does so for heights of 241 to 320 and 361 to 480 */
-        tu = 0.25F / (float)w;
-        su = (float)(w - 1) / (float)w;
-        x = (640.0F - 2.0F * (float)w) / 2.0F;
-        sx = 2.0F * (float)(w - 1);
-        if (h <= 240) {
-            tv = 0.25F / (float)h;
-            sv = (float)(h - 1) / (float)h;
-            y = (480.0F - 2.0F * (float)h) / 2.0F;
-            sy = 2.0F * (float)(h - 1);
-        } else {
-            tv = 0.0F;
-            sv = 1.0F;
-            y = (480.0F - (float)h) / 2.0F;
-            sy = (float)h;
-        }
-        strip[0] =
-            (NJS_TEXTURE_VTX){x, y + sy, 1.0F / 65536.0F, tu, tv + sv, 0};
-        strip[1] = (NJS_TEXTURE_VTX){x, y, 1.0F / 65536.0F, tu, tv, 0};
-        strip[2] = (NJS_TEXTURE_VTX){x + sx,  y + sy,  1.0F / 65536.0F,
-                                     tu + su, tv + sv, 0};
-        strip[3] =
-            (NJS_TEXTURE_VTX){x + sx, y, 1.0F / 65536.0F, tu + su, tv, 0};
+        movie_strip(w, h);
     }
     njSetTextureInfo(&movie_info, texels, NJD_TEXFMT_RECTANGLE | TEXFMT_YUV422,
                      w, h);
@@ -330,6 +451,7 @@ static void movie_picture(struct player *p, int number)
     njLoadTexture(&movie_texlist);
     p->shown = number;
 }
+#endif
 
 /* draw the picture nearest the sound's time. its brightness and the cast's
  * black are those set SHOWN_FRAMES frames before. the strip takes sofdec's
@@ -362,6 +484,14 @@ static void movie_draw(struct player *p, int list, double time)
         njTextureClampMode(NJD_TEXTURECLAMP_CLAMP_UV);
         njFogDisable();
         njDrawTexture(strip, 4, (Int)MOVIE_INDEX, 0);
+#ifdef _EE
+        if (movie_texlist.nbTexture == 2) {
+            for (int i = 0; i < 4; i++) {
+                band_strip[i].col = color;
+            }
+            njDrawTexture(band_strip, 4, (Int)(MOVIE_INDEX + 1), 0);
+        }
+#endif
     }
     if (list == LIST_CAST && cover != 0) {
         int solid = cover == CAST_SOLID;
@@ -516,12 +646,21 @@ static void movie_run(int list, int current)
              * list. so does one whose file ADXT_StartMem starts no sound
              * from. in MOVIE.BIN, an ADX that fails to decode does. p.volume
              * is 0 unless a skip has lowered it */
+#ifdef _EE
+            if (!p.adx[0] || !(p.talk = ADXT_Create(2, NULL, 0))) {
+                movie_result = 0;
+                break;
+            }
+            ADXT_SetOutVol(p.talk, p.volume);
+            sa1_adx_start_file(p.talk, p.adx);
+#else
             if (!p.adx || !(p.talk = ADXT_Create(2, NULL, 0))) {
                 movie_result = 0;
                 break;
             }
             ADXT_SetOutVol(p.talk, p.volume);
             ADXT_StartMem(p.talk, p.adx);
+#endif
             if (ADXT_GetStat(p.talk) == ADXT_STAT_STOP) {
                 movie_result = 0;
                 break;

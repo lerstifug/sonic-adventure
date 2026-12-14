@@ -3212,6 +3212,37 @@ uint32_t add_texels(Held &r, const ps2::TexelsHead &head, void *texels)
     return keep_texture(r, made);
 }
 
+/* texels of 32 bits in rows of width, stored in the GS's memory at their
+ * own sides, not the power-of-two sides tw and th the GS addresses them by:
+ * a movie's picture of 320 by 240 takes 320 KB of it so, where 512 by 256
+ * took more than the 496 KB the screen leaves. width is a whole number of
+ * the GS's buffer widths, 64 texels */
+uint32_t add_texels_exact(Held &r, uint32_t width, uint32_t height, uint32_t tw, uint32_t th, void *texels)
+{
+    if (!r.opened || texels == nullptr || width % 64 != 0) {
+        return 0;
+    }
+    Texture *made = new Texture;
+
+    made->gs.Width = width;
+    made->gs.Height = height;
+    made->gs.PSM = GS_PSM_CT32;
+    made->gs.TBW = width / 64;
+    made->gs.Mem = static_cast<u32 *>(texels);
+    made->gs.Filter = GS_FILTER_LINEAR;
+    made->width = width;
+    made->height = height;
+    made->su = static_cast<float>(width) / static_cast<float>(1U << tw);
+    made->sv = static_cast<float>(height) / static_cast<float>(1U << th);
+    made->tw = tw;
+    made->th = th;
+    made->cuts = false;
+    size_texture(made);
+    FlushCache(0);
+    r.texture_bytes += width * height * 4;
+    return keep_texture(r, made);
+}
+
 /* a picture of a TIM2's whose texels and CLUT stay in its lender's memory
  * (textures.cpp): the texture gives the lender back at its drop */
 uint32_t add_picture(Held &r, const ps2::Lent &lent)
@@ -4539,11 +4570,54 @@ uint32_t texels_1555_rows(uint32_t pixel, uint32_t layout, uint32_t width, uint3
     return added;
 }
 
+/* a movie's picture as the IPU decodes it (engine/ps2/mpeg.c, movie.c's
+ * TEXFMT_PS2_BLOCKS): RGBA32 in 16 by 16 blocks, a block's rows one after
+ * another and the blocks in rows of the picture's. they go to rows of a
+ * texture of power-of-two sides at 32 bits, each texel's alpha whole, as the
+ * movie's strip draws them opaque, stored at the picture's own sides
+ * (add_texels_exact). 0 for any other */
+uint32_t texels_blocks(uint32_t pixel, uint32_t width, uint32_t height, const void *texels)
+{
+    constexpr uint32_t BLOCKS = 0x7f;
+
+    if (pixel != BLOCKS || width < 64 || height < 16 || width % 64 != 0 || height % 16 != 0 ||
+        width > ps2::SIDE_MOST || height > ps2::SIDE_MOST || !held.opened) {
+        return 0;
+    }
+    uint32_t pw = width;
+    uint32_t *out = static_cast<uint32_t *>(memalign(128, width * height * 4));
+    const uint32_t *in = static_cast<const uint32_t *>(texels);
+
+    if (out == nullptr) {
+        return 0;
+    }
+    for (uint32_t by = 0; by < height; by += 16) {
+        for (uint32_t bx = 0; bx < width; bx += 16) {
+            for (uint32_t row = 0; row < 16; row++) {
+                uint32_t *to = out + (by + row) * pw + bx;
+
+                for (uint32_t x = 0; x < 16; x++) {
+                    to[x] = (*in++ & 0x00ffffffU) | 0x80000000U;
+                }
+            }
+        }
+    }
+    uint32_t added = pc::add_texels_exact(held, width, height, ps2::side_log2(width), ps2::side_log2(height), out);
+
+    if (added == 0) {
+        free(out);
+    }
+    return added;
+}
+
 /* texels the game made in memory, as a PVR's chunk holds them: they become
  * a chunk, which the PC's reader decodes */
 extern "C" uint32_t psp_texture_texels(uint32_t pixel, uint32_t layout, uint32_t width, uint32_t height,
                                        const void *texels, uint32_t bytes)
 {
+    if (uint32_t made = texels_blocks(pixel, width, height, texels)) {
+        return made;
+    }
     if (uint32_t made = texels_1555_rows(pixel, layout, width, height, texels, bytes)) {
         return made;
     }

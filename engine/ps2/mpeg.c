@@ -1,0 +1,158 @@
+/* a movie's MPEG-1 video on the PS2, which the build splits from its SFD
+ * (engine/tools/movies_split.cpp): the IPU decodes it, by ps2sdk's libmpeg,
+ * which motion-compensates on the EE and gives each picture as RGBA32 in
+ * 16 by 16 blocks, a block's rows one after another, the blocks in rows of
+ * the picture's. the file streams to the IPU a block of BLOCK bytes at a
+ * time by DMA, from two buffers in turn: one fills while the other goes.
+ * the decoder takes the scratchpad's first 15 KB and the IPU's DMA while it
+ * decodes, which nothing else of the engine's touches (engine/sa1/movie.c) */
+#include <dma.h>
+#include <kernel.h>
+#include <libmpeg.h>
+#include <malloc.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define BLOCK (64 * 1024)
+
+static FILE *video;
+static uint8_t *buffers[2];
+static int filling, sent;
+static MPEGSequenceInfo *sequence;
+static void *picture;
+static int picture_bytes;
+static s64 picture_time;
+
+/* the decoder's call for more of the stream: the next block goes to the
+ * IPU once the last has gone. 0 at the file's end. a short last block goes
+ * out to its 16 bytes, zeros after */
+static int send_block(void *unused)
+{
+    size_t got;
+
+    (void)unused;
+    if (!video) {
+        return 0;
+    }
+    got = fread(buffers[filling], 1, BLOCK, video);
+    if (got == 0) {
+        return 0;
+    }
+    if (got & 15) {
+        memset(buffers[filling] + got, 0, 16 - (got & 15));
+        got = (got + 15) & ~(size_t)15;
+    }
+    SyncDCache(buffers[filling], buffers[filling] + got);
+    if (sent) {
+        dma_channel_wait(DMA_CHANNEL_toIPU, 0);
+    }
+    dma_channel_send_normal(DMA_CHANNEL_toIPU, buffers[filling], (int)(got >> 4), 0, 0);
+    sent = 1;
+    filling ^= 1;
+    return 1;
+}
+
+/* a sequence's head: where its pictures go, one area for each sequence of
+ * the same size */
+static void *sequence_start(void *unused, MPEGSequenceInfo *info)
+{
+    int bytes = info->m_Width * info->m_Height * 4;
+
+    (void)unused;
+    sequence = info;
+    if (picture && bytes > picture_bytes) {
+        free(picture);
+        picture = NULL;
+    }
+    if (!picture) {
+        picture = memalign(64, (size_t)bytes);
+        picture_bytes = picture ? bytes : 0;
+    }
+    return picture;
+}
+
+/* the movie's video at path opened, and its pictures a second, from its
+ * sequence head's frame rate code, in rate. 0 where it doesn't open, or
+ * its head is no MPEG-1 sequence's */
+int ps2_mpeg_open(const char *path, double *rate)
+{
+    static const double rates[16] = {0, 24000.0 / 1001, 24, 25, 30000.0 / 1001, 30, 50, 60000.0 / 1001, 60};
+    uint8_t head[8];
+
+    if (!(video = fopen(path, "rb"))) {
+        return 0;
+    }
+    if (fread(head, 1, sizeof head, video) != sizeof head || head[0] != 0 || head[1] != 0 || head[2] != 1 ||
+        head[3] != 0xb3 || rates[head[7] & 15] == 0) {
+        fclose(video);
+        video = NULL;
+        return 0;
+    }
+    *rate = rates[head[7] & 15];
+    fseek(video, 0, SEEK_SET);
+    for (int i = 0; i < 2; i++) {
+        if (!buffers[i] && !(buffers[i] = memalign(64, BLOCK))) {
+            fclose(video);
+            video = NULL;
+            return 0;
+        }
+    }
+    filling = sent = 0;
+    sequence = NULL;
+    dma_channel_initialize(DMA_CHANNEL_toIPU, NULL, 0);
+    MPEG_Initialize(send_block, NULL, sequence_start, NULL, &picture_time);
+    return 1;
+}
+
+/* the next picture in the order it shows, its sides in width and height.
+ * NULL at the stream's end */
+const void *ps2_mpeg_next(int *width, int *height)
+{
+    s64 time;
+
+    if (!video || !MPEG_Picture(picture, &time) || !sequence) {
+        return NULL;
+    }
+    *width = sequence->m_Width;
+    *height = sequence->m_Height;
+    return picture;
+}
+
+/* the DMA to the IPU stopped where it still runs: once the decoder stops
+ * reading, at the video's end or a skip, the IPU's FIFO stays full and the
+ * last block never ends. the channel is held, its start bit cleared, and
+ * the DMA let go again, as the EE's manual stops a channel */
+static void stop_to_ipu(void)
+{
+    volatile uint32_t *chcr = (volatile uint32_t *)0x1000b400;
+    volatile uint32_t *enabler = (volatile uint32_t *)0x1000f520;
+    volatile uint32_t *enablew = (volatile uint32_t *)0x1000f590;
+
+    if (!(*chcr & 0x100)) {
+        return;
+    }
+    uint32_t held = *enabler;
+
+    *enablew = held | 0x10000;
+    *chcr &= ~0x100U;
+    *enablew = held;
+}
+
+void ps2_mpeg_close(void)
+{
+    if (!video) {
+        return;
+    }
+    stop_to_ipu();
+    MPEG_Destroy();
+    fclose(video);
+    video = NULL;
+    free(picture);
+    picture = NULL;
+    picture_bytes = 0;
+    for (int i = 0; i < 2; i++) {
+        free(buffers[i]);
+        buffers[i] = NULL;
+    }
+}

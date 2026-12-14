@@ -280,7 +280,7 @@ $(NATIVE_PROGRAMS:%=$(PS2)/program-%.o): $(PS2)/program-%.o: $(PS2)/program-%.r 
 PS2_LIBC := $(PS2DEV)/ee/mips64r5900el-ps2-elf/lib
 PS2_LIBRARIES := $(addprefix $(PS2_LIBC)/,libc.a libm.a libcglue.a libkernel.a libcdvd.a libpthread.a \
 	libpthreadglue.a libstdc++.a) $(if $(PS2_GOALS),$(shell $(PS2_CC) -print-libgcc-file-name 2> /dev/null)) \
-	$(addprefix $(PS2_SDK)/ee/lib/,libdebug.a libeedebug.a libfileXio.a)
+	$(addprefix $(PS2_SDK)/ee/lib/,libdebug.a libeedebug.a libfileXio.a libmpeg.a libdma.a)
 # The IOP's modules the sound loads (engine/ps2/window.cpp), as the
 # program's own bytes, which it loads from memory: audsrv's, and the sound
 # effects' voices' own (engine/ps2/iop/sa1snd.c), built as ps2sdk's
@@ -358,7 +358,7 @@ PS2_WRAPS := malloc calloc realloc memalign pad_scan frame_wait njDrawTriangle3D
 PS2_LINK = $(PS2_CXX) -T$(PS2_SDK)/ee/startup/linkfile -L$(PS2_SDK)/ee/lib -Wl,-zmax-page-size=128 \
 	-Wl,--defsym,__executable_start=_ftext \
 	$(PS2_WRAPS:%=-Wl$(comma)--wrap=%) $$(awk '{ printf " -Wl,--defsym,%s=%s", $$1, $$2 }' $(PS2)/aliases.txt) \
-	$(PS2_MAIN_OBJ) $(PS2)/stubs.o -L$(GSKIT)/lib -lgskit -ldmakit -lpadx -laudsrv -lfileXio -lpatches -ldebug -leedebug \
+	$(PS2_MAIN_OBJ) $(PS2)/stubs.o -L$(GSKIT)/lib -lgskit -ldmakit -lpadx -laudsrv -lfileXio -lmpeg -ldma -lpatches -ldebug -leedebug \
 	-lstdc++ -latomic -lm
 $(PS2)/main.elf: $(PS2_MAIN_OBJ) $(PS2)/stubs.o $(NATIVE_PROGRAMS:%=$(PS2)/program-%.o) $(PS2_LINK_TOOLS) \
 		$(PS2_MEMORY) $(PS2_NEEDS) $(PS2)/link.txt
@@ -415,6 +415,18 @@ $(PS2)/game/sound/report.csv: $(PS2)/sounds_vag $(CONFIG)/SHA256SUMS
 	@$(call status,vag,$(@D))
 	$(Q)$< $(abspath orig) $(abspath $(PS2)/game)
 ps2: $(PS2)/game/sound/report.csv
+# The movies as the PS2 plays them: each SFD's MPEG-1 video, which the IPU
+# decodes as it streams, and its ADX sound, which streams as the music does,
+# game/movies/NAME.m1v and NAME.adx (engine/tools/movies_split.cpp,
+# engine/ps2/mpeg.c)
+$(PS2)/movies_split: engine/tools/movies_split.cpp $(PS2_NEEDS)
+	@$(call status,c++,$@)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(CXX) $(PS2_PACK_FLAGS) -o $@ $<
+$(PS2)/game/movies/report.csv: $(PS2)/movies_split $(CONFIG)/SHA256SUMS
+	@$(call status,movies,$(@D))
+	$(Q)$< $(abspath orig) $(abspath $(PS2)/game)
+ps2: $(PS2)/game/movies/report.csv
 
 # PS2_OUT, from the environment, puts the slice's objects and links outside
 # the tree: on WSL, its own filesystem, where a file's every open and read
@@ -430,7 +442,12 @@ ps2: $(PS2)/game/sound/report.csv
 PS2_RUN ?= build/engine/ps2/game
 ifneq ($(abspath $(PS2)),$(abspath build/engine/ps2))
 ps2: $(PS2_RUN)/SONICADV.ELF $(PS2_RUN)/textures.pak $(PS2_RUN)/textures/report.csv \
-	$(PS2_RUN)/textures/resident.txt $(PS2_RUN)/sound/report.csv
+	$(PS2_RUN)/textures/resident.txt $(PS2_RUN)/sound/report.csv $(PS2_RUN)/movies/report.csv
+$(PS2_RUN)/movies/report.csv: $(PS2)/game/movies/report.csv
+	@$(call status,copy,$(@D))
+	$(Q)mkdir -p $(@D)
+	$(Q)cp -u $(PS2)/game/movies/*.m1v $(PS2)/game/movies/*.adx $(@D)/
+	$(Q)cp $< $@
 $(PS2_RUN)/sound/report.csv: $(PS2)/game/sound/report.csv
 	@$(call status,copy,$(@D))
 	$(Q)mkdir -p $(@D)
