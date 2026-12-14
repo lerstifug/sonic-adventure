@@ -25,6 +25,7 @@ extern unsigned long native_vsyncs;
 /* the stage and act the run begins after the opening. the stage is -1 for
  * the menus */
 extern int native_target_stage, native_target_act;
+extern int native_target_story, native_target_section;
 
 /* sa1_main is src/main.c's main, renamed by native.mk. native_run_main runs
  * it on size bytes of stack at stack until it returns */

@@ -131,6 +131,10 @@ void pad_scan(void);
 Bool pad_quit_pressed(int unused);
 void sbExitSystem(void);
 void stage_set_stage_act(uint8_t stage, uint8_t act);
+void sa1_story_begin(int character, int section);
+/* the settings' story line: a character and a section of its story, as
+ * sa1_story_begin takes them. -1 for none */
+int native_target_story = -1, native_target_section;
 
 /* read name's file whole, and split it into the pictures and the ADX file.
  * p->adx is null where the sound's bytes hold no ADX file whole, since
@@ -583,6 +587,11 @@ int movie_entry(int list)
     KMVERTEXCONTEXT context = *_nj_current_ctx_;
 
     if (list < 0 || list >= (int)(sizeof lists / sizeof lists[0])) {
+        return 0;
+    }
+    if (list == LIST_OPENING && native_target_story >= 0 &&
+        native_hook_opening()) {
+        sa1_story_begin(native_target_story, native_target_section);
         return 0;
     }
     if (list == LIST_OPENING && native_target_stage >= 0 &&

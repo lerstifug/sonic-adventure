@@ -3112,6 +3112,72 @@ void sa1_player_place(const float at[3])
     }
 }
 
+/* the first player hurt as a check of the game's hurts it, the PLAYER_HURT
+ * bit (0x4) of its work's flags at offset 4, for a runner's script of keys
+ * that looks at a hurt, or at a death where the player holds no rings */
+void sa1_player_hurt(void)
+{
+    enum { FLAGS = 4, PLAYER_HURT = 0x4 };
+    struct task *player_get_task(Uint8 player) __attribute__((weak));
+    const struct task *task = player_get_task ? player_get_task(0) : NULL;
+
+    if (task && task->work) {
+        int16_t flags;
+
+        memcpy(&flags, (const char *)task->work + FLAGS, sizeof flags);
+        flags |= PLAYER_HURT;
+        memcpy((char *)task->work + FLAGS, &flags, sizeof flags);
+        fprintf(stderr, "sa1: at vsync %lu the player is hurt\n", native_vsyncs);
+    }
+}
+
+/* begin section of character's story as the SEQ EDITOR's section page
+ * does, from the save the card holds: the record's seq -1 and its section,
+ * the section's entrance and its stage and act. story_set_next_stage then
+ * takes the record's stage and act, as after the summary screen. the
+ * section's script plays its events as the act begins. the settings' story
+ * line asks for it, and the opening ends into it */
+void sa1_story_begin(int character, int section)
+{
+    struct section_head {
+        void *script;
+        uint8_t stage;
+        uint8_t act;
+        int16_t entrance;
+    };
+    enum { SEQ = 2, SECTION = 4, ENTRANCE = 6, STAGE_ACT = 8 };
+    extern char *player_record;
+    void story_enable(void);
+    void set_character(int16_t);
+    void story_set_character(int);
+    void story_set_next_stage(int);
+    void *story_get_table(int);
+    int story_get_length(int);
+    void save_load(void);
+    const struct section_head *head;
+    int16_t seq = -1, number = (int16_t)section, entrance;
+    uint16_t stage_act;
+
+    save_load();
+    story_enable();
+    set_character((int16_t)character);
+    story_set_character(character);
+    if (!player_record || section < 0 || section >= story_get_length(character)) {
+        fprintf(stderr, "sa1: character %d's story has no section %d\n", character, section);
+        return;
+    }
+    head = (const struct section_head *)((const char *)story_get_table(character) + 40 * section);
+    entrance = head->entrance;
+    stage_act = (uint16_t)(head->stage << 8 | head->act);
+    memcpy(player_record + SEQ, &seq, 2);
+    memcpy(player_record + SECTION, &number, 2);
+    memcpy(player_record + ENTRANCE, &entrance, 2);
+    memcpy(player_record + STAGE_ACT, &stage_act, 2);
+    story_set_next_stage(section);
+    fprintf(stderr, "sa1: character %d's story begins at section %d, stage %d act %d\n", character, section,
+            head->stage, head->act);
+}
+
 void sa1_names_report(void)
 {
     static const struct {

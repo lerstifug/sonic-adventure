@@ -292,6 +292,12 @@ static int take_target(const char *name, const char *value)
         native_target_stage = atoi(value);
         return 1;
     }
+    if (!strcmp(name, "story")) {
+        if (sscanf(value, "%d %d", &native_target_story, &native_target_section) != 2) {
+            native_target_story = -1;
+        }
+        return 1;
+    }
     if (!strcmp(name, "act")) {
         native_target_act = atoi(value);
         return 1;
