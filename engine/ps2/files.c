@@ -45,3 +45,73 @@ int __wrap__fstat(int fd, struct stat *st)
     st->st_size = end;
     return 0;
 }
+
+/* the files open, the IOP's handles the EE holds, by descriptor: an MMCE's
+ * card holds 7 open at once and fails the next open with errno 1, as it does
+ * a name it lacks, so a failed open on a drive lists them. mmceman's close
+ * answers the card's handle, not 0, where it closes. the link wraps _open
+ * and _close (engine/mk/ps2.mk) */
+#include <stdarg.h>
+#include <stdio.h>
+
+#define HELD 64
+int ps2_files_open;
+static char held[HELD][48];
+int __real__open(const char *name, int flags, ...);
+int __wrap__open(const char *name, int flags, ...);
+int __real__close(int fd);
+int __wrap__close(int fd);
+extern int ps2_file_xio;
+
+int __wrap__open(const char *name, int flags, ...)
+{
+    va_list args;
+    int mode, fd;
+
+    va_start(args, flags);
+    mode = va_arg(args, int);
+    va_end(args);
+    if ((fd = __real__open(name, flags, mode)) >= 0) {
+        ps2_files_open++;
+        if (fd < HELD) {
+            snprintf(held[fd], sizeof held[fd], "%s", name);
+        }
+    } else if (ps2_file_xio && strncmp(name, "host:", 5) != 0 && !strstr(name, "log.txt")) {
+        int error = errno;
+
+        fprintf(stderr, "sa1: the open of %s failed, errno %d, with %d open:", name, error, ps2_files_open);
+        for (int i = 0; i < HELD; i++) {
+            if (held[i][0]) {
+                fprintf(stderr, " %d %s;", i, held[i]);
+            }
+        }
+        fprintf(stderr, "\n");
+        errno = error;
+    }
+    return fd;
+}
+
+int __wrap__close(int fd)
+{
+    int result = __real__close(fd);
+
+    if (result >= 0) {
+        ps2_files_open--;
+        if (fd >= 0 && fd < HELD) {
+            held[fd][0] = 0;
+        }
+    }
+    return result;
+}
+
+/* the lock the EE's file calls take: BIOS FILEIO's, or FILEXIO's once a
+ * program on a drive has loaded it (usb.cpp). the sound's calls to the
+ * IOP take it too, so none crosses a file call (window.cpp, spu.cpp) */
+extern int _fio_io_sema, __lock_sema_id;
+int ps2_file_xio;
+int ps2_file_sema(void);
+
+int ps2_file_sema(void)
+{
+    return ps2_file_xio ? __lock_sema_id : _fio_io_sema;
+}

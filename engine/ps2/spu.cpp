@@ -17,7 +17,7 @@ extern "C" {
 
 extern "C" unsigned char sa1snd_irx[];
 extern "C" unsigned int size_sa1snd_irx;
-extern "C" int _fio_io_sema;
+extern "C" int ps2_file_sema(void);
 
 namespace ps2 {
 namespace {
@@ -32,9 +32,9 @@ bool bound = false;
 /* a call to the module, under the file lock */
 int call(int which, void *send, int send_bytes, void *receive, int receive_bytes)
 {
-    WaitSema(_fio_io_sema);
+    WaitSema(ps2_file_sema());
     int result = SifCallRpc(&client, which, 0, send, send_bytes, receive, receive_bytes, nullptr, nullptr);
-    SignalSema(_fio_io_sema);
+    SignalSema(ps2_file_sema());
     return result;
 }
 
@@ -53,9 +53,9 @@ bool spu_open(const char *&why)
     }
     /* the server answers once its thread has registered it */
     for (int tries = 0; tries < 1000; tries++) {
-        WaitSema(_fio_io_sema);
+        WaitSema(ps2_file_sema());
         int bind = SifBindRpc(&client, SA1SND_SERVER, 0);
-        SignalSema(_fio_io_sema);
+        SignalSema(ps2_file_sema());
         if (bind < 0) {
             why = "sa1snd's server didn't bind";
             return false;

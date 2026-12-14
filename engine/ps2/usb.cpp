@@ -31,11 +31,17 @@ extern "C" {
 #include <sbv_patches.h>
 #include <sifrpc.h>
 
-extern unsigned char iomanX_irx[], usbd_irx[], bdm_irx[], bdmfs_fatfs_irx[], usbmass_bd_irx[], sio2man_irx[],
+/* FILEXIO's start, which hands libc's file calls to it; its header bars
+ * newlib's port from naming it, as the calls themselves go by libc */
+int fileXioInit(void);
+
+extern unsigned char iomanX_irx[], fileXio_irx[], usbd_irx[], bdm_irx[], bdmfs_fatfs_irx[], usbmass_bd_irx[], sio2man_irx[],
     mx4sio_bd_irx[], mmceman_irx[], padman_irx[];
-extern unsigned int size_iomanX_irx, size_usbd_irx, size_bdm_irx, size_bdmfs_fatfs_irx, size_usbmass_bd_irx,
+extern unsigned int size_iomanX_irx, size_fileXio_irx, size_usbd_irx, size_bdm_irx, size_bdmfs_fatfs_irx, size_usbmass_bd_irx,
     size_sio2man_irx, size_mx4sio_bd_irx, size_mmceman_irx, size_padman_irx;
 }
+
+extern "C" int ps2_file_xio;
 
 namespace {
 
@@ -112,6 +118,21 @@ bool find_mass(const char *program, int tenths)
     return false;
 }
 
+/* iomanX and FILEXIO, its file server, which the EE's file calls take from
+ * here on in the BIOS FILEIO's place: FILEIO answers its getstat and dread
+ * by sifman's DMA with the IOP's interrupts open, which can run SIF0's DMA
+ * past its list's end and over the EE's kernel (engine/ps2/files.c). 0
+ * where either didn't load */
+bool files_open()
+{
+    if (!load("iomanX", iomanX_irx, size_iomanX_irx) || !load("fileXio", fileXio_irx, size_fileXio_irx) ||
+        fileXioInit() < 0) {
+        return false;
+    }
+    ps2_file_xio = 1;
+    return true;
+}
+
 } // namespace
 
 /* ps2sdk's serial ports' manager, once: the pads' driver and the memory card
@@ -139,7 +160,7 @@ extern "C" int ps2_usb_open(const char *program)
         return 1;
     }
     if (strncmp(program, "mmce", 4) == 0) {
-        if (!load("iomanX", iomanX_irx, size_iomanX_irx) || !ps2_sio2_open() ||
+        if (!files_open() || !ps2_sio2_open() ||
             !load("mmceman", mmceman_irx, size_mmceman_irx)) {
             return 0;
         }
@@ -152,7 +173,7 @@ extern "C" int ps2_usb_open(const char *program)
     if (strncmp(program, "mass", 4) != 0) {
         return 1;
     }
-    if (!load("iomanX", iomanX_irx, size_iomanX_irx) || !load("usbd", usbd_irx, size_usbd_irx) ||
+    if (!files_open() || !load("usbd", usbd_irx, size_usbd_irx) ||
         !load("bdm", bdm_irx, size_bdm_irx) || !load("bdmfs_fatfs", bdmfs_fatfs_irx, size_bdmfs_fatfs_irx) ||
         !load("usbmass_bd", usbmass_bd_irx, size_usbmass_bd_irx)) {
         return 0;

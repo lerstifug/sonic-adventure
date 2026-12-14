@@ -33,7 +33,7 @@ extern "C" int ps2_pads_open(void);
 extern "C" void ps2_leave(void) __attribute__((noreturn));
 /* the lock ps2sdk's file calls take (its fio), which the sound's calls to
  * the IOP take too */
-extern "C" int _fio_io_sema;
+extern "C" int ps2_file_sema(void);
 /* the notes the SPU2's voices took (engine/ps2/sound_spu.h), and whether
  * the settings ask for the trace */
 extern "C" unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends, ps2_spu_mixed, ps2_spu_cut;
@@ -387,12 +387,12 @@ void play(void *arg)
         for (;;) {
             bool sent = false;
 
-            WaitSema(_fio_io_sema);
+            WaitSema(ps2_file_sema());
             if (audsrv_available() >= static_cast<int>(sizeof piece)) {
                 audsrv_play_audio(reinterpret_cast<const char *>(piece), static_cast<int>(sizeof piece));
                 sent = true;
             }
-            SignalSema(_fio_io_sema);
+            SignalSema(ps2_file_sema());
             if (sent) {
                 break;
             }

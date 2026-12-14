@@ -23,14 +23,16 @@
 #include <debug.h>
 #include <delaythread.h>
 #include <ee_debug.h>
+#include <fcntl.h>
 #include <kernel.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 extern unsigned long native_vsyncs;
-extern int _fio_io_sema;
+int ps2_file_sema(void);
 extern int ps2_interlaced;
 
 /* ps2sdk's debug text (init_scr) sets NTSC's 480i, which a line doubler or
@@ -54,6 +56,9 @@ static int tail_line, tail_column;
 static const char *log_path;
 static int log_fd = -1, log_commits;
 static int game_thread = -1;
+static const char *shadow_path;
+static int shadow_fd = -1;
+static void log_buffer_set(FILE *log);
 
 int __real__write(int fd, const void *bytes, size_t count);
 int __wrap__write(int fd, const void *bytes, size_t count);
@@ -74,7 +79,40 @@ int __wrap__write(int fd, const void *bytes, size_t count)
         }
         tail[tail_line][tail_column] = 0;
     }
-    return __real__write(fd, bytes, count);
+    int wrote = __real__write(fd, bytes, count);
+
+    /* the drive's copy takes the log's writes too */
+    if (fd >= 0 && fd == log_fd && shadow_fd >= 0) {
+        __real__write(shadow_fd, bytes, count);
+    }
+    return wrote;
+}
+
+/* a copy of the log at path on a drive, its file closed and opened again at
+ * each commit as a drive's own log is: a run PS2Link starts from host:, whose
+ * disc is a drive's, writes to the drive as a run from the drive does, its
+ * log on the host still (main.c) */
+void ps2_log_shadow(const char *path)
+{
+    shadow_path = path;
+    shadow_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fflush(stderr);
+    log_buffer_set(stderr);
+}
+
+/* a log on a drive's card goes in blocks, written at each commit or as a
+ * block fills: a line at a time, each its own write to the card, stood
+ * Station Square's load still for half a minute and more on an MMCE. a run
+ * that freezes loses what its block held. the host's goes line by line */
+static char log_block[32 * 1024];
+
+static void log_buffer_set(FILE *log)
+{
+    if (log_commits || shadow_fd >= 0) {
+        setvbuf(log, log_block, _IOFBF, sizeof log_block);
+    } else {
+        setvbuf(log, NULL, _IOLBF, BUFSIZ);
+    }
 }
 
 /* the log at path, line by line, its last lines kept; commits 1 closes and
@@ -89,19 +127,23 @@ FILE *ps2_log_open(const char *path, int commits)
     if (!(log = fopen(path, "w"))) {
         return NULL;
     }
-    setvbuf(log, NULL, _IOLBF, BUFSIZ);
+    log_buffer_set(log);
     log_fd = fileno(log);
     return log;
 }
 
 void ps2_log_commit(void)
 {
+    if (shadow_fd >= 0) {
+        close(shadow_fd);
+        shadow_fd = open(shadow_path, O_WRONLY | O_APPEND);
+    }
     if (!log_commits || log_fd < 0) {
         return;
     }
     fflush(stderr);
     if (freopen(log_path, "a", stderr)) {
-        setvbuf(stderr, NULL, _IOLBF, BUFSIZ);
+        log_buffer_set(stderr);
         log_fd = fileno(stderr);
     } else {
         log_fd = -1;
@@ -230,7 +272,7 @@ void ps2_report_show(const char *why, const EE_RegFrame *frame)
     if (known) {
         scr_printf("  the game's thread: status %x, waits %u on %u%s\n", (unsigned)game.status,
                    (unsigned)game.waitType, (unsigned)game.waitId,
-                   game.status & 4 && game.waitType == 2 && (int)game.waitId == _fio_io_sema ? " (the file lock)" : "");
+                   game.status & 4 && game.waitType == 2 && (int)game.waitId == ps2_file_sema() ? " (the file lock)" : "");
     }
     scr_printf("  D1 CHCR %08x MADR %08x QWC %x TADR %08x\n", (unsigned)chcr, (unsigned)madr, (unsigned)qwc,
                (unsigned)tadr);

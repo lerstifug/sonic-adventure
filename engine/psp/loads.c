@@ -81,16 +81,22 @@ void native_file_placed(const char *name, void *at, uint32_t bytes)
     }
 }
 
+/* the folder the programs lie in: the PS2's run from host: whose disc is a
+ * drive's reads the build's own from the host (engine/ps2/main.c) */
+const char *native_program_folder = "programs/";
+
 void native_program_read(const char *file)
 {
-    char path[96] = "programs/";
+    char path[96];
     struct program_head head;
-    size_t at = strlen(path);
+    size_t at;
     const char *dot = strrchr(file, '.');
     size_t stem = dot ? (size_t)(dot - file) : strlen(file);
     FILE *program;
     char *image;
 
+    snprintf(path, sizeof path, "%s", native_program_folder);
+    at = strlen(path);
     for (size_t i = 0; i < stem && at + 5 < sizeof path; i++) {
         path[at++] = (char)toupper((unsigned char)file[i]);
     }

@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "draw.h"
 #include "names.h"
@@ -436,6 +437,8 @@ static void find_statics(void)
     }
 }
 
+extern const char *native_program_folder;
+
 int main(int argc, char **argv)
 {
     char *settings;
@@ -475,6 +478,29 @@ int main(int argc, char **argv)
     fprintf(stderr, "sa1: the settings and the disc are read\n");
     native_card_open(CARD);
     find_statics();
+    /* a program PS2Link starts from host: reads the disc and the files
+     * beside it from the drive its second argument names, its settings, its
+     * log, its save, its names.bin and its programs staying on the host,
+     * as the build's own, so a drive's run shows over the network */
+    if (argc > 1 && argv[1] && (strncmp(argv[1], "mmce", 4) == 0 || strncmp(argv[1], "mass", 4) == 0)) {
+        char folder[256];
+        char *slash;
+
+        snprintf(folder, sizeof folder, "%s", argv[1]);
+        if ((slash = strrchr(folder, '/'))) {
+            slash[1] = 0;
+        }
+        if (!ps2_usb_open(argv[1]) || chdir(folder) != 0) {
+            stand("the drive the second argument names didn't mount");
+        }
+        native_program_folder = "host:programs/";
+        {
+            void ps2_log_shadow(const char *path);
+
+            ps2_log_shadow("log.txt");
+        }
+        fprintf(stderr, "sa1: the disc and its files are read from %s, the programs from the host\n", folder);
+    }
     /* the engine, whose raster is the GS's (gs.cpp): the adapter draws to
      * it as the game calls */
     if (native_play_open) {
