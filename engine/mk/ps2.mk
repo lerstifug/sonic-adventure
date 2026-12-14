@@ -69,13 +69,28 @@ PS2_CFLAGS = -std=gnu89 -ffreestanding -nostdinc -isystem $(PS2_GCC_INCLUDE) -DN
 $(PS2)/obj/events/%.o: PS2_OPT := -Os
 $(PS2)/obj/gen/%.o: PS2_SECTIONS := -fdata-sections -fno-toplevel-reorder
 $(PS2)/obj/modules/summary/summary.o: PS2_SECTIONS := -fdata-sections
+# PS2_EXACT=1: the game's float operations are the SH-4's on the EE. GCC
+# compiles each source to assembly, where engine/tools/eefloat.py gives each
+# add.s, sub.s, mul.s and div.s a call to engine/ps2/eefloat.S, which
+# corrects the EE's last bit to the SH-4's (engine/tools/eecc.py). The EE's
+# own differ from the SH-4's in a fifth of differences and half of
+# quotients, and from PCSX2's in a product in a thousand, so a tape taped in
+# PCSX2 can stray on a console. The calls double the EE's time in Sky Deck
+# (53.8 ms a picture against 26.1 in PCSX2), so the EE's own stand by
+# default. exact.txt holds the choice, and a change of it compiles again
+PS2_EXACT ?= 0
+PS2_EECC := $(if $(filter 1,$(PS2_EXACT)),python3 engine/tools/eecc.py $(PS2_CC),$(PS2_CC))
+PS2_EE_TOOLS := $(PS2)/exact.txt $(if $(filter 1,$(PS2_EXACT)),engine/tools/eecc.py engine/tools/eefloat.py)
+$(PS2)/exact.txt: FORCE
+	@mkdir -p $(@D)
+	@echo $(PS2_EXACT) | cmp -s - $@ || echo $(PS2_EXACT) > $@
 ps2_pass_flags = $(PS2_CFLAGS) $(if $(filter -fpu=single -double=float,$1),-Ddouble=float -Dfrexp=native_frexp)
 # $(call ps2_pass,INCLUDES,RELEASE,SHC'S FLAGS) compiles $< to $@ through the
 # float pass and marks.py's narrow one
 ps2_pass = $(PS2_CC) $(call ps2_pass_flags,$3) $1 -E -MD -MP -MT $@ -MF $(@:.o=.d) -o $(@:.o=.i) $< && \
 	python3 tools/floats.py --shc $2 $(filter -fpu=single -double=float -aggressive=2,$3) $(@:.o=.i) && \
 	python3 engine/tools/marks.py narrow $(@:.o=.i) && \
-	$(PS2_CC) $(call ps2_pass_flags,$3) -c -o $@ $(@:.o=.i)
+	$(PS2_EECC) $(call ps2_pass_flags,$3) -c -o $@ $(@:.o=.i)
 PS2_GAME_INC := sdk/include $(addprefix $(PS2_TREE)/,src modules events) build/gen/src build/gen/modules \
 	build/gen/events build/gen/sdk
 PS2_GEN_INC  := sdk/include $(addprefix $(PS2_TREE)/,src modules)
@@ -83,7 +98,7 @@ PS2_GEN_INC  := sdk/include $(addprefix $(PS2_TREE)/,src modules)
 # The game's side of the slice, by native.mk's lists
 PS2_GAME_OBJ := $(NATIVE_GAME_C:%.c=$(PS2)/obj/%.o) $(NATIVE_GEN_C:build/%.c=$(PS2)/obj/%.o) \
 	$(NATIVE_RUNTIME_C:%.c=$(PS2)/obj/%.o) $(NATIVE_SDK_C:%.c=$(PS2)/obj/%.o) \
-	$(call play_math_$(PS2_MATH),$(PS2)/obj/engine/numeric) $(PS2)/asm.o
+	$(call play_math_$(PS2_MATH),$(PS2)/obj/engine/numeric) $(PS2)/obj/engine/ps2/eefloat.o $(PS2)/asm.o
 $(PS2)/obj/src/main.o: private PS2_DEFS := -Dmain=sa1_main
 $(PS2)/obj/src/draw/model.o: private PS2_DEFS := -Iengine -I$(ENGINE_INCLUDE) -Iengine/sa1 -I.
 $(PS2)/obj/src/system/pace.o: private PS2_DEFS := -I$(ENGINE_INCLUDE)
@@ -99,7 +114,7 @@ $(PS2)/obj/sdk/ninja/njDrawPolygon2D.o $(PS2)/obj/sdk/ninja/njDrawLine2D.o \
 $(PS2)/obj/sdk/ninja/njDrawLine3D.o $(PS2)/obj/sdk/ninja/njModelE.o: private PS2_DEFS := -UNONMATCHING
 $(foreach s,$(NATIVE_DOUBLE_FLOAT),$(eval $(PS2)/obj/$s.o: private SDK += -double=float))
 PS2_PASSES := engine/ps2/prelude.h engine/psp/psp.h $(NATIVE_PRELUDE) $(COMPILERS_MK) $(FLOATS) \
-	engine/tools/marks.py $(PS2_NEEDS)
+	engine/tools/marks.py $(PS2_EE_TOOLS) $(PS2_NEEDS)
 $(NATIVE_GAME_C:%.c=$(PS2)/obj/%.o): $(PS2)/obj/%.o: $(PS2_TREE)/%.c $(PS2_PASSES)
 	@$(call status,ps2,$*.c)
 	$(Q)mkdir -p $(@D)
@@ -128,15 +143,23 @@ PS2_DEBUG :=
 PS2_HOST_CFLAGS := $(PS2_DEBUG) -std=gnu17 -O2 -G0 -DSA_SMALL -fno-strict-aliasing -ffp-contract=off -frounding-math -DNATIVE_DOMAIN=0U \
 	-D__ptr32= -D__uptr= -Umips -D_EE -Wno-format -Iengine/ps2 -Iengine/psp -Iengine/native -Iengine/sa1 \
 	-I$(ENGINE_INCLUDE) $(PLAY_MATH_INCLUDE) -I$(PS2_SDK)/ee/include -I$(PS2_SDK)/common/include
-$(eval $(call play_math,$(PS2)/obj/engine/numeric,$$(PS2_CC) -std=c17 -O2 -G0 $$(PLAY_MATH_INCLUDE),$(PS2_NEEDS),ps2))
+# play math's own sums, FIPR's and FTRV's under fpu's build, are the
+# corrected operations' too
+$(eval $(call play_math,$(PS2)/obj/engine/numeric,$$(PS2_EECC) -std=c17 -O2 -G0 $$(PLAY_MATH_INCLUDE),$(PS2_EE_TOOLS) \
+	$(PS2_NEEDS),ps2))
+$(PS2)/obj/engine/ps2/eefloat.o: engine/ps2/eefloat.S $(PS2_NEEDS)
+	@$(call status,ps2,$<)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(PS2_CC) -G0 -c -o $@ $<
 $(PS2)/asm.c: engine/tools/asm2c.py $(foreach f,$(NATIVE_ASM),$(firstword $(subst :, ,$f))) $(PS2_NEEDS)
 	@$(call status,asm2c,$@)
 	$(Q)mkdir -p $(@D)
 	$(Q)python3 engine/tools/asm2c.py $@ $(NATIVE_ASM)
-$(PS2)/asm.o: $(PS2)/asm.c $(PS2_NEEDS)
+$(PS2)/asm.o: $(PS2)/asm.c $(PS2_EE_TOOLS) $(PS2_NEEDS)
 	@$(call status,ps2,$<)
-	$(Q)$(PS2_CC) $(PS2_HOST_CFLAGS) -w -MD -MP -c -o $@ $<
-PS2_READ := $(filter-out $(call play_math_$(PS2_MATH),$(PS2)/obj/engine/numeric),$(filter $(PS2)/obj/%,$(PS2_GAME_OBJ)))
+	$(Q)$(PS2_EECC) $(PS2_HOST_CFLAGS) -w -MD -MP -c -o $@ $<
+PS2_READ := $(filter-out $(call play_math_$(PS2_MATH),$(PS2)/obj/engine/numeric) $(PS2)/obj/engine/ps2/eefloat.o,$(filter \
+	$(PS2)/obj/%,$(PS2_GAME_OBJ)))
 $(PS2_READ): $(PS2)/obj/%.o: $(PS2)/obj/%.d
 $(PS2_READ:.o=.d) $(PS2)/asm.d: ;
 -include $(PS2_READ:.o=.d) $(PS2)/asm.d
@@ -173,6 +196,9 @@ $(PS2)/obj/engine/ps2/%.o: engine/ps2/%.c $(PS2_NEEDS)
 	@$(call status,ps2,$<)
 	$(Q)mkdir -p $(@D)
 	$(Q)$(PS2_CC) $(PS2_HOST_CFLAGS) $(PS2_HOST_WARN) -MD -MP -c -o $@ $<
+# Ninja's written-out matrices are play's math too
+$(PS2)/obj/engine/ps2/matrix.o: PS2_CC := $(PS2_EECC)
+$(PS2)/obj/engine/ps2/matrix.o: $(PS2_EE_TOOLS)
 # The adapter, as psp.mk compiles it: the C library's strupr under another
 # name (engine/psp/libc.h), and floats in the records' doubles' place
 # (engine/psp/single.h)
