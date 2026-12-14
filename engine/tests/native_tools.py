@@ -1838,6 +1838,13 @@ class Stubs(unittest.TestCase):
             self.write(table, windows)
         self.assertRegex(str(failed.exception), r'sa1_errno: .*no row')
 
+    def test_a_psp_row_speaks_for_the_ps2_and_a_psp_alone_row_does_not(self):
+        with tempfile.TemporaryDirectory() as d:
+            table = Path(d, 'stubs.txt')
+            table.write_text('shared  engine  psp  both\nown  engine  psp-alone  the PSP alone\n')
+            self.assertEqual(set(stubs.rows(table, 'psp')), {'shared', 'own'})
+            self.assertEqual(set(stubs.rows(table, 'ps2')), {'shared'})
+
     def test_a_row_out_of_its_form_ends_the_build(self):
         for row, problem in (('syHwInit  function  *', 'not a row: NAME KIND HOST REASON'),
                              ('syHwInit  code  *  x', 'code: not a kind'),

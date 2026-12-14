@@ -20,7 +20,8 @@ engine/native/stubs.txt allows each such name. A row is
     NAME  KIND  HOST  REASON
 
 HOST is linux, windows, psp or ps2, the host whose objects need the name, or *
-for all. REASON says what the name is on the console, what of the game needs
+for all. A psp row speaks for the PS2 too, whose objects are the PSP's with
+its own; psp-alone speaks for the PSP and not the PS2. REASON says what the name is on the console, what of the game needs
 it, and what the game makes of the stub. KIND is what stubs.py writes, and
 whether the PC needs more:
 
@@ -92,6 +93,8 @@ FUNCTION, ZEROS, ADDRESS, ENGINE, UNSUPPORTED = KINDS = ('function', 'zeros', 'a
 FITS = {FUNCTION: {FUNCTION}, ZEROS: {ZEROS}, ADDRESS: {ADDRESS}, ENGINE: {FUNCTION}, UNSUPPORTED: {FUNCTION, ZEROS}}
 HOSTS = ('linux', 'windows', 'psp', 'ps2')
 EVERY = '*'
+# the PSP's alone, where a psp row would speak for the PS2 too
+PSP_ALONE = 'psp-alone'
 # a row's kind and host, and its path:line
 Row = namedtuple('Row', 'kind host where')
 # the host's C library, whose definitions the slice links to by name
@@ -131,9 +134,10 @@ def rows(path, host):
         name, kind, given = fields[:3]
         if kind not in KINDS:
             fail(f'{where}: {kind}: not a kind, one of {", ".join(KINDS)}')
-        if given != EVERY and given not in HOSTS:
-            fail(f'{where}: {given}: not a host, {EVERY} or one of {", ".join(HOSTS)}')
-        speaks = HOSTS if given == EVERY else ('psp', 'ps2') if given == 'psp' else (given,)
+        if given != EVERY and given != PSP_ALONE and given not in HOSTS:
+            fail(f'{where}: {given}: not a host, {EVERY}, {PSP_ALONE} or one of {", ".join(HOSTS)}')
+        speaks = (HOSTS if given == EVERY else ('psp', 'ps2') if given == 'psp'
+                  else ('psp',) if given == PSP_ALONE else (given,))
         for other in speaks:
             if (name, other) in seen:
                 fail(f'{where}: {name} has a row already, at {seen[name, other]}')

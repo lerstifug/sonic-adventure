@@ -5,7 +5,8 @@
 # stub the game runs on is one a row here allows.
 #
 # A row is NAME KIND HOST REASON. HOST is linux or windows, the host whose
-# objects need the name, or * for both. KIND is one of:
+# objects need the name, or * for both. A psp row speaks for the PS2 too,
+# and a psp-alone row for the PSP alone (engine/tools/stubs.py). KIND is one of:
 #   function     a function that reports its first call and answers 0, where the PC needs none of
 #                what the console's does
 #   zeros        64 KB of zeros, where the PC needs no more
@@ -191,7 +192,7 @@ psp_draw_yield                       engine       psp      the raster's word tha
 psp_draw_report                      engine       psp      the most a picture's commands and the textures took, for the run's last words (engine/psp/main.c)
 psp_sound_report                     engine       psp      how long the sound's render took, for the run's last words
 psp_texture_load                     engine       psp      the raster's texture of one of the disc's, read by the index of the disc's textures (engine/psp/textures.cpp)
-psp_texture_chunk                    engine       psp      the raster's texture of a PVRT chunk a PVM holds as the game loads it (engine/psp/textures.cpp)
+psp_texture_chunk                    engine       psp-alone the PSP's alone: the raster's texture of a PVRT chunk a PVM holds as the game loads it (engine/psp/textures.cpp)
 psp_texture_free                     engine       psp      that texture's end, as the game releases its record of texture memory
 psp_texture_free_later               engine       psp      the same at the open picture's end, for a texture of the game's own texels, which the picture's draws still name
 psp_texture_cuts                     engine       psp      whether that texture's texels are each clear or solid, which a material that blends it needs no order for
