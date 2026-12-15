@@ -55,7 +55,20 @@ void big_add(void *at, size_t size, void *caller)
     if (at == nullptr || size < BIG) {
         return;
     }
+    char *from = static_cast<char *>(at);
+
     DIntr();
+    /* a block the C library freed by its own _free_r, as fclose frees a
+     * file's buffer, passed no wrap: a new block over it says it's gone */
+    for (int i = 0; i < big_count;) {
+        char *old = static_cast<char *>(bigs[i].at);
+
+        if (old < from + size && from < old + bigs[i].size) {
+            bigs[i] = bigs[--big_count];
+        } else {
+            i++;
+        }
+    }
     if (big_count < BIGS) {
         bigs[big_count++] = {at, size, caller};
     }
@@ -136,6 +149,43 @@ void tell_short(size_t asked, void *caller)
     fprintf(stderr, "sa1:   the top at %08x, %u KB after the last\n", static_cast<unsigned>(top),
             static_cast<unsigned>(last != 0 && top > last ? (top - last) / 1024 : 0));
 }
+/* the blocks of 32 KB and more the heap holds, summed by who asked, and the
+ * largest block it could give: a soak's log of each title screen, where a
+ * loop of the demos should find the heap as the last left it */
+extern "C" void ps2_heap_callers(void)
+{
+    struct Sum {
+        void *caller;
+        size_t size;
+        int count;
+    } sums[BIGS];
+    int n = 0;
+    size_t held = 0;
+
+    DIntr();
+    for (int i = 0; i < big_count; i++) {
+        int j = 0;
+
+        while (j < n && sums[j].caller != bigs[i].caller) {
+            j++;
+        }
+        if (j == n) {
+            sums[n++] = {bigs[i].caller, 0, 0};
+        }
+        sums[j].size += bigs[i].size;
+        sums[j].count++;
+        held += bigs[i].size;
+    }
+    EIntr();
+    std::sort(sums, sums + n, [](const Sum &a, const Sum &b) { return a.size > b.size; });
+    fprintf(stderr, "sa1: the heap holds %u KB in blocks of 32 KB and more, and could give one of %u KB:\n",
+            static_cast<unsigned>(held / 1024), static_cast<unsigned>(largest_under(16u << 20) / 1024));
+    for (int i = 0; i < n; i++) {
+        fprintf(stderr, "sa1:   %5u KB in %d from %p\n", static_cast<unsigned>(sums[i].size / 1024), sums[i].count,
+                sums[i].caller);
+    }
+}
+
 /* the game's thread, the one whose requests may close texture files */
 int game_thread = -1;
 

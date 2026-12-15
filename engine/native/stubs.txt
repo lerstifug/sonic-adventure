@@ -171,6 +171,7 @@ ps2_heap_room                        engine       ps2      the heap's room, whic
 ps2_heap_look                        engine       ps2      the heap's look once a picture: whether its reserve went, and the reserve again (engine/ps2/heap.cpp)
 ps2_texture_bytes                    engine       ps2      the bytes of the textures the GS holds in the heap, for the log of a mode's change (engine/ps2/gs.cpp)
 ps2_textures_list                    engine       ps2      the open texture files and their textures, for the log at the title (engine/ps2/textures.cpp)
+ps2_heap_callers                     engine       ps2      the heap's big blocks by who asked, for the log at the title (engine/ps2/heap.cpp)
 ps2_textures_held                    engine       ps2      the textures the GS holds, for the log at the title (engine/ps2/gs.cpp)
 ps2_heap_reserve                     engine       ps2      the heap's reserve against a request it can't meet, taken at the start (engine/ps2/heap.cpp)
 ps2_usb_open                         engine       ps2      the drives' drivers, USB, MX4SIO and MMCE, for a program started from one (engine/ps2/usb.cpp)

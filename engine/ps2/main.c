@@ -66,6 +66,36 @@ int native_trace;
 void (*native_pace)(void);
 static unsigned long last_vsync, quit_vsync;
 static int crash_test, catching = 1, watching = 1;
+/* zero 1: the heap's free memory cleared before the game starts, as an
+ * emulator's RAM starts, where the console's holds what ran before: a test
+ * of whether play reads memory it never wrote */
+static int zeroing;
+
+static void zero_free(void)
+{
+    static const size_t sizes[] = {1u << 20, 64u << 10, 4u << 10, 256};
+    void *list = NULL;
+    size_t cleared = 0;
+
+    for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+        void *p;
+
+        while ((p = malloc(sizes[i])) != NULL) {
+            memset(p, 0, sizes[i]);
+            *(void **)p = list;
+            list = p;
+            cleared += sizes[i];
+        }
+    }
+    while (list) {
+        void *next = *(void **)list;
+
+        *(void **)list = NULL;
+        free(list);
+        list = next;
+    }
+    fprintf(stderr, "sa1: %u KB of the heap's free memory cleared\n", (unsigned)(cleared / 1024));
+}
 static uint32_t crash_at;
 /* the program's path as its start named it, and as usb.cpp found it on its
  * drive, empty for one started elsewhere: a mend of its code reads it */
@@ -298,12 +328,13 @@ void native_vsync(void)
                     (unsigned)(ps2_heap_room() / 1024));
             sa1_player_trace();
             if (game_mode == 11) {
-                void ps2_textures_list(void);
+                void ps2_textures_list(void), ps2_heap_callers(void);
                 uint32_t ps2_textures_held(void), sa1_walk_textures_held(void);
 
                 fprintf(stderr, "sa1: the GS holds %u textures, the walk's slots %u\n", (unsigned)ps2_textures_held(),
                         (unsigned)sa1_walk_textures_held());
                 ps2_textures_list();
+                ps2_heap_callers();
             }
             last_mode = game_mode;
             last_stage = stage_current;
@@ -317,6 +348,14 @@ void native_vsync(void)
     /* the player's path, twice a second, where the trace asks */
     if (native_trace && native_vsyncs % 30 == 0) {
         sa1_player_trace();
+    }
+    if (native_trace >= 2) {
+        extern int game_mode;
+        void sa1_player_bits(void);
+
+        if (game_mode == 4 || game_mode == 5) {
+            sa1_player_bits();
+        }
     }
     /* the pause menu's quit, stage.h's STAGE_END_QUIT */
     if (quit_vsync && native_vsyncs == quit_vsync) {
@@ -424,6 +463,10 @@ static int take_target(const char *name, const char *value)
     }
     if (!strcmp(name, "replay")) {
         native_pads_replay(value);
+        return 1;
+    }
+    if (!strcmp(name, "zero")) {
+        zeroing = atoi(value);
         return 1;
     }
     if (!strcmp(name, "trace")) {
@@ -637,6 +680,9 @@ int main(int argc, char **argv)
         ps2_watch_stop();
     }
     /* the heap's reserve against a request it can't meet (heap.cpp) */
+    if (zeroing) {
+        zero_free();
+    }
     ps2_heap_reserve();
     fprintf(stderr, "sa1: the game starts\n");
     native_run_main(game_stacks, GAME_STACK_SIZE);

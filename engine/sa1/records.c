@@ -3118,6 +3118,28 @@ void sa1_player_trace(void)
     }
 }
 
+/* the first player's angles and place in their bits, the random numbers'
+ * state and the demo's playback's sample, at each vsync of play: trace 2's
+ * line, where two runs of a demo find the first vsync they part
+ * (engine/ps2/main.c) */
+void sa1_player_bits(void)
+{
+    enum { ANGLES = 8 + 12, PLACE = 8 + 12 + 12 };
+    struct task *player_get_task(Uint8 player) __attribute__((weak));
+    extern unsigned long _rnext;
+    extern uint32_t recording_next;
+    const struct task *task = player_get_task ? player_get_task(0) : NULL;
+
+    if (task && task->work) {
+        uint32_t w[6];
+
+        memcpy(w, (const char *)task->work + ANGLES, sizeof w);
+        fprintf(stderr, "sa1: bits %lu %x %x %x %08x %08x %08x %08lx %08x\n", native_vsyncs, (unsigned)w[0],
+                (unsigned)w[1], (unsigned)w[2], (unsigned)w[3], (unsigned)w[4], (unsigned)w[5], _rnext & 0xffffffffUL,
+                (unsigned)recording_next);
+    }
+}
+
 /* the first player put at a spot, for a runner's script of keys that looks
  * at a place no tape reaches (engine/native/pads.c) */
 void sa1_player_place(const float at[3])

@@ -46,6 +46,6 @@ if [ -n "$full" ]; then
 fi
 
 export PS2_OUT="${PS2_OUT:-$HOME/ps2out}"
-export PS2_RUN="$tree/build/engine/ps2/game"
+export PS2_RUN="${PS2_RUN:-$tree/build/engine/ps2/game}"
 cd "$mirror"
 exec make -j"$(nproc)" ps2 "$@"
