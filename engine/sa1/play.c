@@ -270,6 +270,13 @@ int native_play_option(const char *name, const char *value)
     } else if (!strcmp(name, "--pictures")) {
         pictures_dir = value;
         options.flags |= SA_PC_READBACK;
+    } else if (!strcmp(name, "--story")) {
+        /* C:S, a character's story begun at its section S, as the PS2's
+         * settings' story line does (engine/sa1/movie.c) */
+        if (sscanf(value, "%d:%d", &native_target_story, &native_target_section) != 2) {
+            fprintf(stderr, "sa1: %s won't take \"%s\"\n", name, value);
+            exit(2);
+        }
     } else if (!strcmp(name, "--video")) {
         if (!(video = fopen(value, "wb"))) {
             fprintf(stderr, "sa1: can't write %s\n", value);

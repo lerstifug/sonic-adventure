@@ -3148,11 +3148,14 @@ void sa1_player_hurt(void)
  * line asks for it, and the opening ends into it */
 void sa1_story_begin(int character, int section)
 {
+    /* struct story_section (src/progress/story.h), whose pointer is 8
+     * bytes on a 64-bit host */
     struct section_head {
         void *script;
         uint8_t stage;
         uint8_t act;
         int16_t entrance;
+        char name[32];
     };
     enum { SEQ = 2, SECTION = 4, ENTRANCE = 6, STAGE_ACT = 8 };
     extern char *player_record;
@@ -3181,7 +3184,7 @@ void sa1_story_begin(int character, int section)
         fprintf(stderr, "sa1: character %d's story has no section %d\n", character, section);
         return;
     }
-    head = (const struct section_head *)((const char *)story_get_table(character) + 40 * section);
+    head = (const struct section_head *)story_get_table(character) + section;
     entrance = head->entrance;
     stage_act = (uint16_t)(head->stage << 8 | head->act);
     memcpy(player_record + SEQ, &seq, 2);
