@@ -1284,7 +1284,14 @@ void apply_state(Held &r, const Draw &d)
     bool faint = d.blend && !d.cut && d.src == SA_BLEND_SRC_ALPHA &&
                  (d.dst == SA_BLEND_ONE || d.dst == SA_BLEND_INV_SRC_ALPHA);
 
-    test = d.solid   ? GS_SETREG_TEST(1, 6, 0x80, 1, 0, 0, 1, depth_test(d.depth))
+    /* a solid batch's solid pixel writes its depth (solid_once). its alpha
+     * is a solid texel's 0x80 times the material's whole alpha, which VU1's
+     * model program makes 0x7f: 255 times 128/255 truncates to 127. GREATER
+     * than 0x80 passed no pixel, each failed to the color alone, and a
+     * model's blends hid nothing of their own: Sonic's cheek, whose texture
+     * is blue past its tan circle, sorted before the muzzle that lies over
+     * its edge, and the blue showed through as a line */
+    test = d.solid   ? GS_SETREG_TEST(1, 5, 0x7f, 1, 0, 0, 1, depth_test(d.depth))
            : d.cut   ? GS_SETREG_TEST(1, 6, 0x40, 0, 0, 0, 1, depth_test(d.depth))
            : faint ? GS_SETREG_TEST(1, 5, FAINT, 0, 0, 0, 1, depth_test(d.depth))
                    : GS_SETREG_TEST(0, 6, 0x40, 0, 0, 0, 1, depth_test(d.depth));
