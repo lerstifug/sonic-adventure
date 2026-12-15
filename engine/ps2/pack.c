@@ -11,12 +11,14 @@
  * pack's semaphore, so neither moves the other's place between them. the
  * streams, the music, the voices and the movies, stay files of their own */
 #include <errno.h>
+#include <stdio.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <delaythread.h>
 #include <kernel.h>
 
 #include "native.h"
@@ -55,32 +57,44 @@ static void pack_close(int p)
 }
 
 /* count bytes at offset of pack p into bytes: 0, or -1 */
+/* a failed seek or read tries again from where it failed, up to TRIES in
+ * all, each failure in the log: an MMCE's read of a sound bank from the
+ * disc's pack failed once with an I/O error, at the title, in a run a
+ * launcher started (the same reads over PS2Link took none) */
+#define TRIES 4
+
 static int pack_read_at(int p, long offset, void *bytes, uint32_t count)
 {
     uint8_t *to = bytes;
-    int result = 0;
+    int result = 0, tries = 0;
 
     if (packs[p].lock >= 0) {
         WaitSema(packs[p].lock);
     }
-    if (packs[p].at != offset) {
-        if (lseek(packs[p].fd, offset, SEEK_SET) != offset) {
-            count = 0;
-            result = -1;
-        }
-        packs[p].at = result ? -1 : offset;
-    }
     while (count > 0) {
-        int got = read(packs[p].fd, to, count);
+        int got = -1;
 
-        if (got <= 0) {
+        if (packs[p].at != offset && lseek(packs[p].fd, offset, SEEK_SET) != offset) {
             packs[p].at = -1;
-            result = -1;
-            break;
+        } else {
+            packs[p].at = offset;
+            got = read(packs[p].fd, to, count);
+        }
+        if (got <= 0) {
+            fprintf(stderr, "sa1: the pack %d's %s of %lu bytes at %ld failed: %d, errno %d\n", p,
+                    packs[p].at == offset ? "read" : "seek", (unsigned long)count, offset, got, errno);
+            packs[p].at = -1;
+            if (++tries >= TRIES) {
+                result = -1;
+                break;
+            }
+            DelayThread(10000);
+            continue;
         }
         to += got;
+        offset += got;
         count -= (uint32_t)got;
-        packs[p].at += got;
+        packs[p].at = offset;
     }
     if (packs[p].lock >= 0) {
         SignalSema(packs[p].lock);

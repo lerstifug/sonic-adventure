@@ -364,10 +364,14 @@ $(PS2)/main.elf: $(PS2_MAIN_OBJ) $(PS2)/stubs.o $(NATIVE_PROGRAMS:%=$(PS2)/progr
 		$(PS2_MEMORY) $(PS2_NEEDS) $(PS2)/link.txt
 	@$(call status,link,$@)
 	$(Q)PS2DEV=$(PS2DEV) python3 engine/tools/ps2link.py link $(PS2) $(PS2)/placed.txt $(NATIVE_PROGRAMS) -- $(PS2_LINK)
-$(PS2)/game/SONICADV.ELF: $(PS2)/main.elf
+# The program carries the sums of its own code, which it checks at its
+# start against a write over it before main (engine/tools/ps2sums.py)
+$(PS2)/game/SONICADV.ELF: $(PS2)/main.elf engine/tools/ps2sums.py
 	@$(call status,elf,$@)
 	$(Q)mkdir -p $(@D)
-	$(Q)$(PS2_BIN)strip -o $@ $<
+	$(Q)$(PS2_BIN)strip -o $@.part $<
+	$(Q)python3 engine/tools/ps2sums.py $@.part
+	$(Q)mv $@.part $@
 # The index and the pack of the disc's textures, which the console reads
 # beside the program: the host builds them from orig/'s disc, the index by
 # the same source as a console's, and the pack of each texture made the

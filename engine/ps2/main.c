@@ -65,6 +65,11 @@ int native_trace;
 void (*native_pace)(void);
 static unsigned long last_vsync, quit_vsync;
 static int crash_test, catching = 1, watching = 1;
+/* the program's path as its start named it, and as usb.cpp found it on its
+ * drive, empty for one started elsewhere: a mend of its code reads it */
+static const char *program_named;
+extern char ps2_program_path[256];
+void ps2_code_mend(const char *program);
 static void (*vsync_function)(void);
 static char game_stacks[GAME_STACK_SIZE + NATIVE_THREADS_BYTES]
     __attribute__((aligned(64)));
@@ -289,16 +294,21 @@ void native_vsync(void)
         end_run("done");
     }
     /* crash 3: a word of the program's code written over, as a USB run's
-     * was, which the code's watch finds (report.c), then a trap */
-    if (crash_test == 3 && native_vsyncs == 300) {
-        fprintf(stderr, "sa1: the settings' crash 3 writes over the code at %08x\n",
+     * was, which the code's watch finds (report.c), then a trap. crash 4:
+     * the same word, then the mend from the program's file, as the start's
+     * (report.c), and no trap */
+    if ((crash_test == 3 || crash_test == 4) && native_vsyncs == 300) {
+        fprintf(stderr, "sa1: the settings' crash %d writes over the code at %08x\n", crash_test,
                 (unsigned)(uintptr_t)syBtExit);
         *(volatile uint32_t *)((uintptr_t)syBtExit | 0x20000000) ^= 0xffffffffU;
+        if (crash_test == 4) {
+            ps2_code_mend(ps2_program_path[0] ? ps2_program_path : program_named);
+        }
     }
     if (crash_test == 3 && native_vsyncs == 1500) {
         __asm__ volatile("teq $0, $0");
     }
-    if (crash_test && crash_test != 3 && native_vsyncs == 300) {
+    if (crash_test && crash_test < 3 && native_vsyncs == 300) {
         fprintf(stderr, "sa1: the settings' crash %d comes now\n", crash_test);
         if (crash_test == 1) {
             /* a trap, which PCSX2 takes as the console does */
@@ -507,6 +517,10 @@ int main(int argc, char **argv)
         stderr = log;
     }
     fprintf(stderr, "sa1: the program runs from %s\n", argc > 0 && argv[0] ? argv[0] : "(no path)");
+    /* the code a launcher's leftovers wrote over before main, from the
+     * program's own file (report.c) */
+    program_named = argc > 0 ? argv[0] : NULL;
+    ps2_code_mend(ps2_program_path[0] ? ps2_program_path : program_named);
     if ((settings = native_settings_read(SETTINGS))) {
         native_settings_take(settings, SETTINGS, take_target);
         if (native_play_settings) {

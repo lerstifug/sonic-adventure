@@ -45,6 +45,10 @@ extern unsigned int size_iomanX_irx, size_fileXio_irx, size_usbd_irx, size_bdm_i
 
 extern "C" int ps2_file_xio;
 
+/* the path the program was found at on its drive, where a mend of its code
+ * reads it (report.c) */
+extern "C" char ps2_program_path[256];
+
 namespace {
 
 bool rpc_open;
@@ -91,6 +95,7 @@ bool find_mass(const char *program, int tenths)
                 continue;
             }
             fclose(self);
+            snprintf(ps2_program_path, sizeof ps2_program_path, "%s", path);
             if (strncmp(path, program, rest - program) != 0 || strlen(program) != strlen(path)) {
                 char *slash = strrchr(path, '/');
 
@@ -131,6 +136,7 @@ bool find_mmce(const char *program, int tenths)
                 continue;
             }
             fclose(self);
+            snprintf(ps2_program_path, sizeof ps2_program_path, "%s", path);
             if (strcmp(path, program) != 0) {
                 fprintf(stderr, "sa1: the program lies at %s, not %s\n", path, program);
             }

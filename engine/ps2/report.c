@@ -189,6 +189,26 @@ static uint32_t code_blocks, code_next, code_told;
 static uint32_t code_changed[CODE_TOLD];
 static unsigned long code_found[CODE_TOLD];
 
+/* the sums the code's blocks should have, as the build's step writes them
+ * into SONICADV.ELF after its strip (engine/tools/ps2sums.py), found by the
+ * two words of magic. a code changed before main, as a launcher's leftover
+ * DMA can leave it, differs from them, where the boot's own sums can't see
+ * it: on the console a word at 0x2eaac4 was 00000001 at a crash in two
+ * links, whose code there differed, with no change after main. count 0 is
+ * a table no step filled, as a link's main.elf has */
+#define CODE_MOST 3072
+struct code_table {
+    uint32_t magic[2];
+    const char *first, *last;
+    uint32_t count;
+    uint32_t sums[CODE_MOST];
+};
+volatile struct code_table ps2_code_table = {{0x31415305u, 0x6d757303u}, CODE_FIRST, etext, 0, {0}};
+/* the path usb.cpp found the program at on its drive: empty for one started
+ * from anywhere else, whose argv[0] names it */
+char ps2_program_path[256];
+static volatile int code_mending;
+
 static const volatile uint32_t *code_words(uint32_t block)
 {
     return (const volatile uint32_t *)((uintptr_t)(CODE_FIRST + block * CODE_BLOCK) | 0x20000000);
@@ -216,6 +236,89 @@ void ps2_code_watch_start(void)
         code_sums[b] = code_sum(b);
     }
     code_blocks = blocks;
+}
+
+/* the code's blocks that differ from the build's sums, mended from the
+ * program's own file, program, as it lies on its drive: the log tells the
+ * words each held and the file's, and the report lists them as found at
+ * the vsync of the mend. the words go to memory past the data cache, then
+ * the instruction cache lets its old copies go */
+void ps2_code_mend(const char *program)
+{
+    struct {
+        uint8_t ident[16];
+        uint16_t type, machine;
+        uint32_t version, entry, phoff, shoff, flags;
+        uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
+    } head;
+    struct {
+        uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
+    } seg;
+    uint32_t words[CODE_BLOCK / 4];
+    FILE *file = NULL;
+    int told = 0, bad = 0;
+
+    if (ps2_code_table.count == 0) {
+        fprintf(stderr, "sa1: the program holds no sums of its code\n");
+        return;
+    }
+    if (ps2_code_table.count != code_blocks) {
+        fprintf(stderr, "sa1: the program's sums count %u blocks of its code, not %u\n",
+                (unsigned)ps2_code_table.count, (unsigned)code_blocks);
+        return;
+    }
+    code_mending = 1;
+    for (uint32_t b = 0; b < code_blocks; b++) {
+        uint32_t at = (uint32_t)(uintptr_t)(CODE_FIRST + b * CODE_BLOCK), found = 0;
+        volatile uint32_t *memory = (volatile uint32_t *)(uintptr_t)(at | 0x20000000);
+
+        if (code_sum(b) == ps2_code_table.sums[b]) {
+            continue;
+        }
+        if (bad++ == 0 && (!program || !(file = fopen(program, "rb")) || fread(&head, sizeof head, 1, file) != 1 ||
+                           memcmp(head.ident, "\177ELF", 4) != 0)) {
+            fprintf(stderr, "sa1: the code differs from the build's at %08x, and %s won't mend it\n", (unsigned)at,
+                    program ? program : "(no path)");
+            break;
+        }
+
+        for (uint16_t p = 0; p < head.phnum && !found; p++) {
+            if (fseek(file, (long)(head.phoff + p * head.phentsize), SEEK_SET) != 0 || fread(&seg, sizeof seg, 1, file) != 1) {
+                break;
+            }
+            if (seg.type == 1 && at >= seg.vaddr && at + CODE_BLOCK <= seg.vaddr + seg.filesz) {
+                found = fseek(file, (long)(seg.offset + (at - seg.vaddr)), SEEK_SET) == 0 &&
+                        fread(words, sizeof words, 1, file) == 1;
+            }
+        }
+        if (!found) {
+            fprintf(stderr, "sa1: can't read the code at %08x from %s\n", (unsigned)at, program);
+            continue;
+        }
+        for (int w = 0; w < CODE_BLOCK / 4; w++) {
+            if (memory[w] != words[w] && told++ < 64) {
+                fprintf(stderr, "sa1: at %08x the code held %08x, the program %08x\n", (unsigned)(at + w * 4),
+                        (unsigned)memory[w], (unsigned)words[w]);
+            }
+        }
+        FlushCache(0);
+        for (int w = 0; w < CODE_BLOCK / 4; w++) {
+            memory[w] = words[w];
+        }
+        code_sums[b] = code_sum(b);
+        fprintf(stderr, "sa1: the code at %08x %s\n", (unsigned)at,
+                code_sums[b] == ps2_code_table.sums[b] ? "is mended" : "still differs: the file isn't the build's");
+        if (code_told < CODE_TOLD) {
+            code_changed[code_told] = at;
+            code_found[code_told++] = native_vsyncs;
+        }
+    }
+    FlushCache(2);
+    code_mending = 0;
+    if (file) {
+        fclose(file);
+    }
+    fprintf(stderr, "sa1: %d blocks of the code differed from the build's\n", bad);
 }
 
 /* count blocks from the last checked on: each whose sum changed goes to
@@ -267,7 +370,7 @@ static void watch(void *arg)
     (void)arg;
     for (;;) {
         DelayThread(1000000);
-        if (!watch_off) {
+        if (!watch_off && !code_mending) {
             code_check(code_blocks / 16 + 1);
         }
         if (native_vsyncs != last || watch_off) {
