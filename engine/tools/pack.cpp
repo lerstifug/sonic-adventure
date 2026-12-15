@@ -1,12 +1,13 @@
 /* a pack of files for a small console to read (engine/native/pack.h,
  * engine/ps2/PACKS.md).
  *
- *   pack OUT [-z] [-m] [-x .EXT,...] [-n PART]... [-o ORDER]... DIR[=PREFIX]... FILE[=PATH]...
+ *   pack OUT [-z | -Z .EXT,...] [-m] [-x .EXT,...] [-n PART]... [-o ORDER]... DIR[=PREFIX]... FILE[=PATH]...
  *
  * each file under each DIR is an entry, its path PREFIX/ and its path under
  * DIR, and each folder an entry of its own. a FILE is an entry by PATH, or by
  * its name. -z packs an entry by LZ4 where
- * that saves an eighth of its bytes or more. -m adds, for each .tm2, an entry
+ * that saves an eighth of its bytes or more, and -Z only the entries of the
+ * extensions given. -m adds, for each .tm2, an entry
  * of the TIM2 without its pictures' mip levels, its path NAME.tm2.nomips, as
  * the console keeps a texture where its heap is short (engine/ps2/tim2.h's
  * compact_without_mips). -x leaves out the files of the extensions given,
@@ -223,7 +224,7 @@ int main(int argc, char **argv)
     }
     fs::path out = argv[1];
     bool squeeze = false, nomips = false;
-    std::vector<std::string> left_out, left_named, orders;
+    std::vector<std::string> left_out, left_named, orders, squeezed_kinds;
     std::vector<Source> sources;
     std::map<uint32_t, std::string> ids;
 
@@ -232,6 +233,19 @@ int main(int argc, char **argv)
 
         if (a == "-z") {
             squeeze = true;
+        } else if (a == "-Z" && i + 1 < argc) {
+            std::string list = upper(argv[++i]);
+
+            squeeze = true;
+            for (size_t at = 0; at <= list.size();) {
+                size_t comma = list.find(',', at);
+
+                comma = comma == std::string::npos ? list.size() : comma;
+                if (comma > at) {
+                    squeezed_kinds.push_back(list.substr(at, comma - at));
+                }
+                at = comma + 1;
+            }
         } else if (a == "-m") {
             nomips = true;
         } else if (a == "-x" && i + 1 < argc) {
@@ -379,7 +393,12 @@ int main(int argc, char **argv)
             return 1;
         }
         bool packed;
-        std::vector<uint8_t> bytes = pack_bytes(file, squeeze, packed, s.path);
+        size_t dot = s.path.rfind('.');
+        std::string kind = dot == std::string::npos ? "" : s.path.substr(dot);
+        bool squeeze_this = squeeze && (squeezed_kinds.empty() ||
+                                        std::find(squeezed_kinds.begin(), squeezed_kinds.end(), kind) !=
+                                            squeezed_kinds.end());
+        std::vector<uint8_t> bytes = pack_bytes(file, squeeze_this, packed, s.path);
 
         e.size = static_cast<uint32_t>(file.size());
         e.packed = packed ? static_cast<uint32_t>(bytes.size()) : 0;

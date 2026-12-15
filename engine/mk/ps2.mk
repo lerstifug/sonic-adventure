@@ -431,8 +431,9 @@ ps2: $(PS2)/game/movies/report.csv
 # The packs the console reads its files from, each opened once and kept
 # open (engine/ps2/PACKS.md, engine/tools/pack.cpp): the disc's files but
 # its streams, the music, the voices and the movies, which stay files of
-# their own; the textures and the sound banks made for the PS2, packed by
-# LZ4, each TIM2 with an entry without its mips besides; and the programs,
+# their own; the textures and the sound banks made for the PS2, the TIM2s
+# packed by LZ4, each with an entry without its mips besides, the rest as
+# they are, since the console reads them as streams; and the programs,
 # packed by LZ4, made again with each program. Each lays its files in the
 # order engine/ps2/pack_order.txt gives, the order a run first read them.
 # orig/ holds the GD-ROM's tracks and the host's program beside the disc's
@@ -449,7 +450,7 @@ $(PS2)/game/SA1DISC.PAK: $(PS2)/pack $(CONFIG)/SHA256SUMS $(PS2_PACK_ORDER)
 $(PS2)/game/SA1DATA.PAK: $(PS2)/pack $(PS2)/game/textures/report.csv $(PS2)/game/textures/resident.txt \
 		$(PS2)/game/sound/report.csv $(PS2)/game/textures.pak $(PS2_PACK_ORDER)
 	@$(call status,pack,$@)
-	$(Q)$< $@ -z -m -x .CSV -o $(PS2_PACK_ORDER) $(PS2)/game/textures=TEXTURES $(PS2)/game/sound=SOUND \
+	$(Q)$< $@ -Z .TM2,.NOMIPS -m -x .CSV -o $(PS2_PACK_ORDER) $(PS2)/game/textures=TEXTURES $(PS2)/game/sound=SOUND \
 		$(PS2)/game/textures.bin $(PS2)/game/textures.pak
 $(PS2)/game/SA1PROG.PAK: $(PS2)/pack $(PS2)/game/SONICADV.ELF $(PS2_PACK_ORDER)
 	@$(call status,pack,$@)

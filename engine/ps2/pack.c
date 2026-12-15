@@ -6,14 +6,18 @@
  * the bytes go, or for an entry LZ4 packs, reads of up to SCRATCH bytes of its
  * blocks, each block decoded into its place.
  *
- * the game's thread alone reads them: the streams the sound's thread reads,
- * the music and the voices, and the movies, stay files of their own */
+ * the game's thread and the sound's both read the data's pack, the textures
+ * and the sound banks: each read's seek and read go together under the
+ * pack's semaphore, so neither moves the other's place between them. the
+ * streams, the music, the voices and the movies, stay files of their own */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <kernel.h>
 
 #include "native.h"
 #include "pack.h"
@@ -31,13 +35,18 @@ static struct {
     long at;
     uint32_t count;
     struct pack_entry *table;
-} packs[PACKS] = {{-1, -1, 0, NULL}, {-1, -1, 0, NULL}, {-1, -1, 0, NULL}};
+    int lock;
+} packs[PACKS] = {{-1, -1, 0, NULL, -1}, {-1, -1, 0, NULL, -1}, {-1, -1, 0, NULL, -1}};
 
 static void pack_close(int p)
 {
     if (packs[p].fd >= 0) {
         close(packs[p].fd);
     }
+    if (packs[p].lock >= 0) {
+        DeleteSema(packs[p].lock);
+    }
+    packs[p].lock = -1;
     free(packs[p].table);
     packs[p].fd = -1;
     packs[p].at = -1;
@@ -49,26 +58,34 @@ static void pack_close(int p)
 static int pack_read_at(int p, long offset, void *bytes, uint32_t count)
 {
     uint8_t *to = bytes;
+    int result = 0;
 
+    if (packs[p].lock >= 0) {
+        WaitSema(packs[p].lock);
+    }
     if (packs[p].at != offset) {
         if (lseek(packs[p].fd, offset, SEEK_SET) != offset) {
-            packs[p].at = -1;
-            return -1;
+            count = 0;
+            result = -1;
         }
-        packs[p].at = offset;
+        packs[p].at = result ? -1 : offset;
     }
     while (count > 0) {
         int got = read(packs[p].fd, to, count);
 
         if (got <= 0) {
             packs[p].at = -1;
-            return -1;
+            result = -1;
+            break;
         }
         to += got;
         count -= (uint32_t)got;
         packs[p].at += got;
     }
-    return 0;
+    if (packs[p].lock >= 0) {
+        SignalSema(packs[p].lock);
+    }
+    return result;
 }
 
 static void pack_open(int p, const char *path)
@@ -79,8 +96,13 @@ static void pack_open(int p, const char *path)
     if (fd < 0) {
         return;
     }
+    ee_sema_t sema = {0};
+
+    sema.init_count = 1;
+    sema.max_count = 1;
     packs[p].fd = fd;
     packs[p].at = 0;
+    packs[p].lock = CreateSema(&sema);
     if (pack_read_at(p, 0, &head, sizeof head) != 0 || head.magic != SA_PACK_MAGIC || head.version != SA_PACK_VERSION ||
         head.count == 0 || head.count > (1U << 20) ||
         !(packs[p].table = malloc(head.count * sizeof(struct pack_entry))) ||
@@ -146,8 +168,13 @@ struct view {
     long base;
     uint32_t size, at, reads;
     clock_t took;
+    /* a packed entry's bytes, decoded whole, which it reads from */
+    uint8_t *memory;
     char path[48];
 };
+
+/* the most bytes of a packed entry its stream decodes into memory */
+#define MEMORY_MOST (1024U * 1024U)
 
 static int view_read(void *cookie, char *bytes, int count)
 {
@@ -159,7 +186,9 @@ static int view_read(void *cookie, char *bytes, int count)
     if (n == 0) {
         return 0;
     }
-    if (pack_read_at(v->pack, v->base + (long)v->at, bytes, n) != 0) {
+    if (v->memory) {
+        memcpy(bytes, v->memory + v->at, n);
+    } else if (pack_read_at(v->pack, v->base + (long)v->at, bytes, n) != 0) {
         errno = EIO;
         return -1;
     }
@@ -191,6 +220,7 @@ static int view_close(void *cookie)
         fprintf(stderr, "sa1: pack's %s: %lu reads of %lu bytes in %lu us\n", v->path, (unsigned long)v->reads,
                 (unsigned long)v->size, (unsigned long)v->took);
     }
+    free(v->memory);
     free(v);
     return 0;
 }
@@ -201,7 +231,14 @@ FILE *ps2_pack_fopen(int pack, const char *path)
     struct view *v;
     FILE *file;
 
-    if (!e || e->packed != 0 || !(v = calloc(1, sizeof *v))) {
+    if (!e || e->packed == SA_PACK_FOLDER || (e->packed != 0 && e->size > MEMORY_MOST) ||
+        !(v = calloc(1, sizeof *v))) {
+        return NULL;
+    }
+    /* a packed one, decoded whole into memory, which its reads take */
+    if (e->packed != 0 && (!(v->memory = malloc(e->size ? e->size : 1)) || ps2_pack_read(pack, e, v->memory) != 0)) {
+        free(v->memory);
+        free(v);
         return NULL;
     }
     v->pack = pack;
@@ -209,6 +246,7 @@ FILE *ps2_pack_fopen(int pack, const char *path)
     v->size = e->size;
     snprintf(v->path, sizeof v->path, "%s", path);
     if (!(file = funopen(v, view_read, NULL, view_seek, view_close))) {
+        free(v->memory);
         free(v);
         return NULL;
     }

@@ -6,7 +6,7 @@ once at the start and kept open:
 | Pack          | Holds                                                        | Packed by LZ4 |
 |---------------|--------------------------------------------------------------|---------------|
 | `SA1DISC.PAK` | the disc's files, but its streams                            | no            |
-| `SA1DATA.PAK` | the textures (`textures/`, `textures.bin`, `textures.pak`) and the sound banks (`sound/`) made for the PS2 | yes, where it saves an eighth or more |
+| `SA1DATA.PAK` | the textures (`textures/`, `textures.bin`, `textures.pak`) and the sound banks (`sound/`) made for the PS2 | the TIM2s, where it saves an eighth or more |
 | `SA1PROG.PAK` | the build's programs (`programs/`)                           | yes           |
 
 The streams stay files of their own: the music and the voices (the disc's
@@ -49,7 +49,12 @@ An entry packed by LZ4 is its blocks' count, each block's size, and the
 blocks, each of 64 KB of the file, each its own. A reader decodes a block at
 a time into its place, with a buffer of 128 KB for the packed bytes: no
 memory the size of the file but the file's own. A block that doesn't pack
-lies as it is.
+lies as it is. The data's pack packs only the TIM2s: the rest the console
+reads as streams, which a packed entry of 1 MB or less still serves, decoded
+whole into memory first.
+
+The game's thread and the sound's both read the data's pack, so each read's
+seek and read go together under the pack's semaphore.
 
 Each TIM2 has a second entry, `NAME.TM2.NOMIPS`, the TIM2 without its
 pictures' mip levels as `compact_without_mips` (`engine/ps2/tim2.h`) lays it.
@@ -60,7 +65,7 @@ entry alone.
 
 `engine/tools/pack.cpp` writes a pack:
 
-    pack OUT [-z] [-m] [-x .EXT,...] [-n PART]... [-o ORDER]... DIR[=PREFIX]... FILE[=PATH]...
+    pack OUT [-z | -Z .EXT,...] [-m] [-x .EXT,...] [-n PART]... [-o ORDER]... DIR[=PREFIX]... FILE[=PATH]...
 
 `make ps2` makes all three in `build/engine/ps2/game/`: the disc's from
 `orig/`, which changes only with the disc, the data's where the textures or
