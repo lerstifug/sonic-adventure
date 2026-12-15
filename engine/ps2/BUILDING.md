@@ -125,20 +125,16 @@ The game ends up in `build/engine/ps2/game/`:
 | `SA1DATA.PAK`    | the textures and sound banks converted for the PS2 |
 | `SA1PROG.PAK`    | the game's stage and event programs |
 | `movies/`        | the movies, as MPEG-1 video and ADX sound |
+| `disc/SONICADV/` | the music and voices, as the disc holds them (step 6) |
 | `programs/`, `textures/`, `sound/`, `textures.bin`, `textures.pak` | loose copies of what the packs hold, used with the `loose 1` setting |
 
-## 6. Add the music and voices
+## 6. The music and voices
 
 The music (`.ADX`) and the voices (`.AFS`) stream straight from their own
-files, so they stay out of the packs, and the build doesn't copy them. Copy
-them from the disc into `disc/SONICADV/` in the game folder:
-
-```sh
-mkdir -p build/engine/ps2/game/disc/SONICADV
-cp orig/SONICADV/*.ADX orig/SONICADV/*.AFS build/engine/ps2/game/disc/SONICADV/
-```
-
-This is about 560 MB. Without it, the game has no music and no voices.
+files, so they stay out of the packs. `make ps2` copies them from `orig/` into
+the game folder's `disc/SONICADV/`, along with `streams.txt`, which lists
+them. That is about 560 MB. The copy is made once, and again only when the
+disc changes.
 
 ## 7. Settings
 
@@ -194,7 +190,7 @@ SA1/
   SA1DATA.PAK
   SA1PROG.PAK
   movies/
-  disc/SONICADV/   (the .ADX and .AFS files from step 6)
+  disc/SONICADV/   (the music and voices, step 6)
   settings.txt     (optional)
 ```
 

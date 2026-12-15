@@ -505,6 +505,18 @@ $(PS2_RUN)/textures.pak: $(PS2)/game/textures.pak
 	$(Q)mkdir -p $(@D)
 	$(Q)cp $(PS2)/game/textures.bin $(PS2_RUN)/textures.bin
 	$(Q)cp $< $@
+# The disc's streams, the music (.ADX) and the voices (.AFS), which no pack
+# holds (engine/ps2/PACKS.md): the run reads them from disc/ beside the
+# program, at the disc's paths (engine/ps2/main.c). They go straight to the
+# run's folder, once, and again where the disc changes, after the disc's
+# files are out of its image. streams.txt names them
+PS2_STREAMS := $(PS2_RUN)/disc/$(DISC_DIR)/streams.txt
+$(PS2_STREAMS): $(CONFIG)/SHA256SUMS | $(ORIG)
+	@$(call status,copy,$(@D))
+	$(Q)mkdir -p $(@D)
+	$(Q)cp orig/$(DISC_DIR)/*.ADX orig/$(DISC_DIR)/*.AFS $(@D)/
+	$(Q)(cd orig/$(DISC_DIR) && ls *.ADX *.AFS) > $@
+ps2: $(PS2_STREAMS)
 endif
 
 # The flags the compiles take and the link's command, as PS2_NEEDS says
