@@ -1527,7 +1527,15 @@ void flush_deferred(Held &r)
 {
     r.staging_most = std::max(r.staging_most, r.parked.at * 4);
     r.defer = false;
+    /* a picture of no deferred draws drops the doomed too, where no blend
+     * holds one: the logo's, the movies' and the title's pictures had none,
+     * so a stage's textures, and the TIM2 files they drew from, stayed to
+     * the next stage's first scene, past its loads. a soak of the title's
+     * demos ran the heap out in the third's, Speed Highway's 2.6 MB held */
     if (r.deferred.empty()) {
+        if (r.blends.empty()) {
+            drop_doomed(r);
+        }
         return;
     }
     std::vector<Held::Deferred> &list = r.deferred;
@@ -2082,6 +2090,7 @@ void draw_blends(Held &r)
     flush_deferred(r);
     r.opaque_sends += r.sends - r.picture_sends;
     if (n == 0) {
+        drop_doomed(r);
         return;
     }
     r.most_blends = std::max<uint32_t>(r.most_blends, n);
@@ -4504,6 +4513,23 @@ extern "C" void psp_draw_yield(void)
 extern "C" float psp_draw_reach(void)
 {
     return pc::REACH;
+}
+
+/* the bytes of the textures the GS holds in the heap, for the log */
+extern "C" uint32_t ps2_texture_bytes(void)
+{
+    return pc::held.texture_bytes;
+}
+
+/* the textures the GS holds, for the log */
+extern "C" uint32_t ps2_textures_held(void)
+{
+    uint32_t n = 0;
+
+    for (const pc::Texture *t : pc::held.textures) {
+        n += t != nullptr;
+    }
+    return n;
 }
 
 extern "C" void psp_draw_report(void)

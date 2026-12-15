@@ -351,7 +351,7 @@ PS2_MATRIX_WRAPS := njRotateX njRotateY njRotateZ njRotateXYZ njTranslate njTran
 # the BIOS's FILEIO answers by a DMA that can run SIF0 off its tags: an
 # fstat by lseek (engine/ps2/files.c). And its _write, whose words to the log
 # keep its last lines for the report on the screen (engine/ps2/report.c)
-PS2_WRAPS := malloc calloc realloc memalign pad_scan frame_wait njDrawTriangle3D njDrawPolygon2D njDrawLine3D njDrawTexture njDrawPolygon kmRender \
+PS2_WRAPS := malloc calloc realloc memalign free pad_scan frame_wait njDrawTriangle3D njDrawPolygon2D njDrawLine3D njDrawTexture njDrawPolygon kmRender \
 	$(PS2_MATRIX_WRAPS) asinf acosf _fstat _write _open _close _read _lseek
 # ps2sdk's linkfile calls the code's start _ftext, which gdfs.c's test of a
 # read into code knows by the GNU name

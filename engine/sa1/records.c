@@ -1942,6 +1942,18 @@ static void parts_settle(int kept)
 #ifdef SA_SMALL
 static uint32_t walk_lost;
 #include "sa1/walk.h"
+#ifdef _EE
+/* the walk's slots that hold a texture, for the log (engine/ps2/main.c) */
+uint32_t sa1_walk_textures_held(void)
+{
+    uint32_t n = 0;
+
+    for (uint32_t slot = 0; slot < WALK_TEXTURES; slot++) {
+        n += walk_textures[slot].made != 0;
+    }
+    return n;
+}
+#endif
 #ifndef _EE
 /* native.h's: the PSP makes a PVM's texture as the game loads it */
 void sa1_texture_chunk(uint32_t texaddr, const void *pvrt)

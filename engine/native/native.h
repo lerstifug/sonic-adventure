@@ -276,6 +276,8 @@ void native_pad_records(void *a, void *b);
 /* read the live pad into the record, once for each vsync */
 void native_pads_vsync(void);
 void native_keys_open(const char *path);
+/* nonzero: the script's pad presses Start while a movie plays */
+extern int native_movies_skip;
 extern int native_scripted;
 /* write the live pad's each change to a tape at path, or play a tape at
  * path in the live pad's place, at the vsyncs it was taken at (pads.c) */

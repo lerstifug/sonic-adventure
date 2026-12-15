@@ -11,6 +11,7 @@
  * a request fails, and try again. the model cache then goes whole at the
  * picture's look (ps2_heap_look), and the reserve comes back once the heap
  * has room for it */
+#include <algorithm>
 #include <kernel.h>
 #include <malloc.h>
 #include <stdint.h>
@@ -19,10 +20,12 @@
 #include <unistd.h>
 
 extern "C" {
+uint32_t ps2_textures_shed(void);
 void *__real_malloc(size_t);
 void *__real_calloc(size_t, size_t);
 void *__real_realloc(void *, size_t);
 void *__real_memalign(size_t, size_t);
+void __real_free(void *);
 }
 
 namespace {
@@ -33,6 +36,128 @@ constexpr uint32_t RESERVE_AGAIN = 2048U << 10;
 
 void *reserve;
 volatile int spent;
+
+/* the heap's large blocks in use, each with its size and the code that
+ * asked for it, which a request that failed lists in the place each lies,
+ * so the log shows what parts the heap's room */
+constexpr size_t BIG = 32U << 10;
+constexpr int BIGS = 384;
+struct Big {
+    void *at;
+    size_t size;
+    void *caller;
+};
+Big bigs[BIGS];
+int big_count;
+
+void big_add(void *at, size_t size, void *caller)
+{
+    if (at == nullptr || size < BIG) {
+        return;
+    }
+    DIntr();
+    if (big_count < BIGS) {
+        bigs[big_count++] = {at, size, caller};
+    }
+    EIntr();
+}
+
+void big_forget(void *at)
+{
+    if (at == nullptr || malloc_usable_size(at) < BIG) {
+        return;
+    }
+    DIntr();
+    for (int i = 0; i < big_count; i++) {
+        if (bigs[i].at == at) {
+            bigs[i] = bigs[--big_count];
+            break;
+        }
+    }
+    EIntr();
+}
+
+/* the largest block the heap could give now, under asked */
+size_t largest_under(size_t asked)
+{
+    size_t low = 0, high = asked;
+
+    while (high - low > 4096) {
+        size_t mid = low + (high - low) / 2;
+        void *p = __real_malloc(mid);
+
+        if (p != nullptr) {
+            __real_free(p);
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    return low;
+}
+
+/* a request that failed: its size and asker, the heap's free room, its
+ * largest block, and its large blocks in place, with the room between */
+void tell_short(size_t asked, void *caller)
+{
+    static int told;
+    struct mallinfo m = mallinfo();
+    uintptr_t top = reinterpret_cast<uintptr_t>(sbrk(0)), end = reinterpret_cast<uintptr_t>(EndOfHeap());
+    Big sorted[BIGS];
+    int n;
+
+    if (told++ >= 8) {
+        return;
+    }
+    DIntr();
+    n = big_count;
+    for (int i = 0; i < n; i++) {
+        sorted[i] = bigs[i];
+    }
+    EIntr();
+    std::sort(sorted, sorted + n, [](const Big &a, const Big &b) { return a.at < b.at; });
+    fprintf(stderr,
+            "sa1: a request of %u KB from %p failed: the heap's free blocks hold %u KB, %u KB lie past its top, "
+            "the largest block it could give %u KB; its blocks of 32 KB and more, in place:\n",
+            static_cast<unsigned>(asked / 1024), caller, static_cast<unsigned>(m.fordblks / 1024),
+            static_cast<unsigned>(end > top ? (end - top) / 1024 : 0), static_cast<unsigned>(largest_under(asked) / 1024));
+    uintptr_t last = 0;
+
+    for (int i = 0; i < n; i++) {
+        uintptr_t at = reinterpret_cast<uintptr_t>(sorted[i].at);
+
+        fprintf(stderr, "sa1:   %08x %5u KB from %p%s", static_cast<unsigned>(at),
+                static_cast<unsigned>(sorted[i].size / 1024), sorted[i].caller, last != 0 ? "" : "\n");
+        if (last != 0) {
+            fprintf(stderr, ", %u KB after the last\n", static_cast<unsigned>((at - last) / 1024));
+        }
+        last = at + sorted[i].size;
+    }
+    fprintf(stderr, "sa1:   the top at %08x, %u KB after the last\n", static_cast<unsigned>(top),
+            static_cast<unsigned>(last != 0 && top > last ? (top - last) / 1024 : 0));
+}
+/* the game's thread, the one whose requests may close texture files */
+int game_thread = -1;
+
+/* a request that failed, again once the resident textures that nothing
+ * draws from gave their room back (textures.cpp): the game's thread's
+ * alone, as no other touches the texture files. a soak of the title's
+ * demos came to Mystic Ruins's event with them held, 2.6 MB, and ran
+ * short loading its program */
+bool shed(size_t asked)
+{
+    if (game_thread < 0 || GetThreadId() != game_thread) {
+        return false;
+    }
+    uint32_t freed = ps2_textures_shed();
+
+    if (freed == 0) {
+        return false;
+    }
+    fprintf(stderr, "sa1: the heap ran short for a request of %u bytes: the resident textures gave back %u KB\n",
+            static_cast<unsigned>(asked), static_cast<unsigned>(freed / 1024));
+    return true;
+}
 
 /* a request that failed, again with the reserve given back */
 bool give_back(size_t asked)
@@ -70,6 +195,7 @@ void ps2_heap_reserve(void)
     if (reserve == nullptr) {
         reserve = __real_malloc(RESERVE);
     }
+    game_thread = GetThreadId();
 }
 
 /* once a picture (sa1/models.h's look): whether the reserve went since the
@@ -93,27 +219,79 @@ void *__wrap_malloc(size_t n)
 {
     void *p = __real_malloc(n);
 
-    return p != nullptr || !give_back(n) ? p : __real_malloc(n);
+    if (p == nullptr && shed(n)) {
+        p = __real_malloc(n);
+    }
+    if (p == nullptr) {
+        tell_short(n, __builtin_return_address(0));
+    }
+    if (p == nullptr && give_back(n)) {
+        p = __real_malloc(n);
+    }
+    big_add(p, n, __builtin_return_address(0));
+    return p;
+}
+
+void __wrap_free(void *p)
+{
+    big_forget(p);
+    __real_free(p);
 }
 
 void *__wrap_calloc(size_t n, size_t size)
 {
     void *p = __real_calloc(n, size);
 
-    return p != nullptr || !give_back(n * size) ? p : __real_calloc(n, size);
+    if (p == nullptr && shed(n * size)) {
+        p = __real_calloc(n, size);
+    }
+    if (p == nullptr) {
+        tell_short(n * size, __builtin_return_address(0));
+    }
+    if (p == nullptr && give_back(n * size)) {
+        p = __real_calloc(n, size);
+    }
+    big_add(p, n * size, __builtin_return_address(0));
+    return p;
 }
 
 void *__wrap_realloc(void *old, size_t n)
 {
+    big_forget(old);
     void *p = __real_realloc(old, n);
 
-    return p != nullptr || n == 0 || !give_back(n) ? p : __real_realloc(old, n);
+    if (p == nullptr && n != 0 && shed(n)) {
+        p = __real_realloc(old, n);
+    }
+    if (p == nullptr && n != 0) {
+        tell_short(n, __builtin_return_address(0));
+    }
+    if (p == nullptr && n != 0 && give_back(n)) {
+        p = __real_realloc(old, n);
+    }
+    /* a realloc that failed leaves old where it was */
+    if (p != nullptr) {
+        big_add(p, n, __builtin_return_address(0));
+    } else if (old != nullptr && n != 0) {
+        big_add(old, malloc_usable_size(old), __builtin_return_address(0));
+    }
+    return p;
 }
 
 void *__wrap_memalign(size_t align, size_t n)
 {
     void *p = __real_memalign(align, n);
 
-    return p != nullptr || !give_back(n) ? p : __real_memalign(align, n);
+    if (p == nullptr && shed(n)) {
+        p = __real_memalign(align, n);
+    }
+    if (p == nullptr) {
+        tell_short(n, __builtin_return_address(0));
+    }
+    if (p == nullptr && give_back(n)) {
+        p = __real_memalign(align, n);
+    }
+    big_add(p, n, __builtin_return_address(0));
+    return p;
 }
 }

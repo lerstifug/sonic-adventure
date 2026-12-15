@@ -169,6 +169,9 @@ ps2_vu_pack                          engine       ps2      a cached batch's corn
 ps2_vu_packed_uv                     engine       ps2      a packed batch's u and v, which a scrolled meshset rewrites
 ps2_heap_room                        engine       ps2      the heap's room, which the model cache's look takes (engine/ps2/heap.cpp)
 ps2_heap_look                        engine       ps2      the heap's look once a picture: whether its reserve went, and the reserve again (engine/ps2/heap.cpp)
+ps2_texture_bytes                    engine       ps2      the bytes of the textures the GS holds in the heap, for the log of a mode's change (engine/ps2/gs.cpp)
+ps2_textures_list                    engine       ps2      the open texture files and their textures, for the log at the title (engine/ps2/textures.cpp)
+ps2_textures_held                    engine       ps2      the textures the GS holds, for the log at the title (engine/ps2/gs.cpp)
 ps2_heap_reserve                     engine       ps2      the heap's reserve against a request it can't meet, taken at the start (engine/ps2/heap.cpp)
 ps2_usb_open                         engine       ps2      the drives' drivers, USB, MX4SIO and MMCE, for a program started from one (engine/ps2/usb.cpp)
 ps2_play_stop                        engine       ps2      the sound and the pads stopped, as OPL's in-game reset leaves for the browser (engine/ps2/window.cpp)

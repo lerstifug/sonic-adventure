@@ -36,6 +36,7 @@
  * (engine/tools/ps2link.py) */
 #include <ee_debug.h>
 #include <kernel.h>
+#include <malloc.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -279,6 +280,36 @@ void native_vsync(void)
     if (native_vsyncs % 600 == 0) {
         native_report("at ten seconds");
     }
+    /* each change of the game's mode or act, with the player's last place,
+     * so a run's every demo and load lines up with another host's */
+    {
+        extern int game_mode;
+        extern int16_t stage_current, act_current;
+        static int last_mode = -1, last_stage = -1, last_act = -1;
+
+        if (game_mode != last_mode || stage_current != last_stage || act_current != last_act) {
+            uint32_t ps2_heap_room(void), ps2_texture_bytes(void);
+
+            fprintf(stderr,
+                    "sa1: at vsync %lu the game goes from mode %d stage %d act %d to mode %d stage %d act %d; "
+                    "the heap holds %u KB, %u KB of them textures, with %u KB free\n",
+                    native_vsyncs, last_mode, last_stage, last_act, game_mode, stage_current, act_current,
+                    (unsigned)(mallinfo().uordblks / 1024), (unsigned)(ps2_texture_bytes() / 1024),
+                    (unsigned)(ps2_heap_room() / 1024));
+            sa1_player_trace();
+            if (game_mode == 11) {
+                void ps2_textures_list(void);
+                uint32_t ps2_textures_held(void), sa1_walk_textures_held(void);
+
+                fprintf(stderr, "sa1: the GS holds %u textures, the walk's slots %u\n", (unsigned)ps2_textures_held(),
+                        (unsigned)sa1_walk_textures_held());
+                ps2_textures_list();
+            }
+            last_mode = game_mode;
+            last_stage = stage_current;
+            last_act = act_current;
+        }
+    }
     if (native_trace && native_vsyncs % 120 == 0) {
         fprintf(stderr, "sa1: alive at vsync %lu, %lu ms from the start\n", native_vsyncs,
                 (unsigned long)(clock() / (CLOCKS_PER_SEC / 1000)));
@@ -376,6 +407,13 @@ static int take_target(const char *name, const char *value)
     }
     if (!strcmp(name, "keys")) {
         native_keys_open(value);
+        return 1;
+    }
+    /* movies skip: the script's pad presses Start while a movie plays, so
+     * a run of the title's demos loops without the movies' minutes
+     * (engine/native/pads.c). it takes keys, a script of the pad */
+    if (!strcmp(name, "movies")) {
+        native_movies_skip = !strcmp(value, "skip");
         return 1;
     }
     /* record FILE tapes the live pad, and replay FILE plays a tape in its

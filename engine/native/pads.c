@@ -17,6 +17,11 @@ void __real_pad_scan(void);
 #define PDD_DEV_CONTROLLER 0x000f06feU
 
 int native_scripted;
+int native_movies_skip;
+/* the game's mode, whose GAME_MODE_MOVIE (src/main.h) a movie plays in */
+extern int game_mode;
+#define GAME_MODE_MOVIE 8
+#define PDD_START 0x8U
 static FILE *keys;
 static struct native_pad *pad_record, *pad_record_b;
 
@@ -94,10 +99,16 @@ static void next_keys(void)
     }
     pad_record->x1 = (int16_t)x;
     pad_record->y1 = (int16_t)y;
-    pad_record->on = held;
-    pad_record->off = ~held;
-    pad_record->press = held & ~last;
-    pad_record->release = last & ~held;
+    {
+        /* Start, a scan held and a scan let go, while a movie plays */
+        static int tap;
+        uint32_t on = held | (native_movies_skip && game_mode == GAME_MODE_MOVIE && (tap ^= 1) ? PDD_START : 0);
+
+        pad_record->on = on;
+        pad_record->off = ~on;
+        pad_record->press = on & ~last;
+        pad_record->release = last & ~on;
+    }
 }
 
 int (*native_pad_read)(void *pad, uint32_t port);
