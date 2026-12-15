@@ -115,6 +115,7 @@ void ps2_profile_start(void);
  * (report.c) */
 void ps2_watch_start(void);
 void ps2_watch_stop(void);
+void ps2_code_watch_start(void);
 /* the log, kept on a drive's card as it goes, and the report of an
  * exception on the screen (report.c) */
 FILE *ps2_log_open(const char *path, int commits);
@@ -287,7 +288,17 @@ void native_vsync(void)
     if (native_vsyncs == last_vsync) {
         end_run("done");
     }
-    if (crash_test && native_vsyncs == 300) {
+    /* crash 3: a word of the program's code written over, as a USB run's
+     * was, which the code's watch finds (report.c), then a trap */
+    if (crash_test == 3 && native_vsyncs == 300) {
+        fprintf(stderr, "sa1: the settings' crash 3 writes over the code at %08x\n",
+                (unsigned)(uintptr_t)syBtExit);
+        *(volatile uint32_t *)((uintptr_t)syBtExit | 0x20000000) ^= 0xffffffffU;
+    }
+    if (crash_test == 3 && native_vsyncs == 1500) {
+        __asm__ volatile("teq $0, $0");
+    }
+    if (crash_test && crash_test != 3 && native_vsyncs == 300) {
         fprintf(stderr, "sa1: the settings' crash %d comes now\n", crash_test);
         if (crash_test == 1) {
             /* a trap, which PCSX2 takes as the console does */
@@ -475,9 +486,18 @@ int main(int argc, char **argv)
 
     (void)argc;
     (void)native_fpu_host();
+    /* the code's sums and the stall's watch from the start: a boot that
+     * stands, as an MMCE's did with nothing in its log, shows its last
+     * lines after half a minute, and the settings' watch 0 stops it */
+    ps2_code_watch_start();
+    ps2_watch_start();
     /* a program started from a USB drive reaches its folder there first
-     * (usb.cpp) */
-    ps2_usb_open(argc > 0 ? argv[0] : NULL);
+     * (usb.cpp). one whose drive didn't mount has no log to write, and its
+     * screen says so */
+    if (!ps2_usb_open(argc > 0 ? argv[0] : NULL)) {
+        fprintf(stderr, "sa1: the program runs from %s\n", argv[0]);
+        stand("the drive the program runs from didn't mount");
+    }
     /* the log beside the program, where the folder takes a file. the
      * console's own output keeps the run's words otherwise, as an
      * emulator's log shows them. on a drive's card it closes and opens
@@ -545,8 +565,8 @@ int main(int argc, char **argv)
     if (sampling) {
         ps2_profile_start();
     }
-    if (watching) {
-        ps2_watch_start();
+    if (!watching) {
+        ps2_watch_stop();
     }
     /* the heap's reserve against a request it can't meet (heap.cpp) */
     ps2_heap_reserve();

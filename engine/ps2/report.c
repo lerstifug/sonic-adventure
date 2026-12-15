@@ -28,6 +28,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -66,7 +67,9 @@ int __wrap__write(int fd, const void *bytes, size_t count);
 
 int __wrap__write(int fd, const void *bytes, size_t count)
 {
-    if (fd >= 0 && fd == log_fd) {
+    /* the log's lines, or before it opens the console's output, which a
+     * boot that stands says why on */
+    if (fd >= 0 && (fd == log_fd || (log_fd < 0 && (fd == 1 || fd == 2)))) {
         const char *b = bytes;
 
         for (size_t i = 0; i < count; i++) {
@@ -168,6 +171,82 @@ int ps2_watch_samples(uint32_t *out, int most);
 
 void ps2_report_show(const char *why, const EE_RegFrame *frame) __attribute__((noreturn));
 
+/* the code's watch: a sum of each CODE_BLOCK bytes of the program's code,
+ * from 0x00100000, where the EE loads it, to etext, taken at the program's
+ * start, and each second the watch sums a sixteenth of them again. a block
+ * whose sum changed goes to the log, its address, the vsync that found it
+ * and its words, which the build's ELF holds as they should be. a USB run
+ * took a reserved instruction where the ELF holds a load: something wrote
+ * over the code, and when and what it wrote say whose it was. the sums
+ * read the code through the uncached mirror, as a DMA's write to memory
+ * leaves the data cache's copy as it was */
+#define CODE_BLOCK 1024
+#define CODE_TOLD 8
+extern char etext[];
+#define CODE_FIRST ((char *)0x00100000)
+static uint32_t *code_sums;
+static uint32_t code_blocks, code_next, code_told;
+static uint32_t code_changed[CODE_TOLD];
+static unsigned long code_found[CODE_TOLD];
+
+static const volatile uint32_t *code_words(uint32_t block)
+{
+    return (const volatile uint32_t *)((uintptr_t)(CODE_FIRST + block * CODE_BLOCK) | 0x20000000);
+}
+
+static uint32_t code_sum(uint32_t block)
+{
+    const volatile uint32_t *w = code_words(block);
+    uint32_t s = 0;
+
+    for (int i = 0; i < CODE_BLOCK / 4; i++) {
+        s = ((s << 5) | (s >> 27)) ^ w[i];
+    }
+    return s;
+}
+
+void ps2_code_watch_start(void)
+{
+    uint32_t blocks = (uint32_t)(etext - CODE_FIRST) / CODE_BLOCK;
+
+    if (code_sums || !(code_sums = malloc(blocks * sizeof *code_sums))) {
+        return;
+    }
+    for (uint32_t b = 0; b < blocks; b++) {
+        code_sums[b] = code_sum(b);
+    }
+    code_blocks = blocks;
+}
+
+/* count blocks from the last checked on: each whose sum changed goes to
+ * the log, the first CODE_TOLD with their words */
+static void code_check(uint32_t count)
+{
+    for (; count > 0 && code_blocks; count--) {
+        uint32_t b = code_next, s = code_sum(b);
+
+        code_next = (code_next + 1) % code_blocks;
+        if (s == code_sums[b]) {
+            continue;
+        }
+        code_sums[b] = s;
+        if (code_told >= CODE_TOLD) {
+            continue;
+        }
+        code_changed[code_told] = (uint32_t)(uintptr_t)(CODE_FIRST + b * CODE_BLOCK);
+        code_found[code_told++] = native_vsyncs;
+        fprintf(stderr, "sa1: the code at %08x changed, found by vsync %lu; its words:\n",
+                (unsigned)(uintptr_t)(CODE_FIRST + b * CODE_BLOCK), native_vsyncs);
+        for (int i = 0; i < CODE_BLOCK / 4; i += 8) {
+            const volatile uint32_t *w = code_words(b) + i;
+
+            fprintf(stderr, "sa1: %08x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                    (unsigned)(uintptr_t)(CODE_FIRST + b * CODE_BLOCK + i * 4), (unsigned)w[0], (unsigned)w[1],
+                    (unsigned)w[2], (unsigned)w[3], (unsigned)w[4], (unsigned)w[5], (unsigned)w[6], (unsigned)w[7]);
+        }
+    }
+}
+
 /* the watch of a stall: a thread above the game's, which waits on the GS by
  * spinning, that wakes each second by DelayThread's alarm, as the sound's
  * thread does. where the vsyncs stand still for STALL_SHOW seconds, the
@@ -188,6 +267,9 @@ static void watch(void *arg)
     (void)arg;
     for (;;) {
         DelayThread(1000000);
+        if (!watch_off) {
+            code_check(code_blocks / 16 + 1);
+        }
         if (native_vsyncs != last || watch_off) {
             last = native_vsyncs;
             still = 0;
@@ -199,6 +281,7 @@ static void watch(void *arg)
 
 void ps2_watch_start(void)
 {
+    static int started;
     ee_thread_t thread = {.func = (void *)watch,
                           .stack = watch_stack,
                           .stack_size = sizeof watch_stack,
@@ -206,7 +289,8 @@ void ps2_watch_start(void)
                           .initial_priority = 1};
     int id;
 
-    if ((id = CreateThread(&thread)) >= 0) {
+    if (!started && (id = CreateThread(&thread)) >= 0) {
+        started = 1;
         StartThread(id, NULL);
     }
 }
@@ -271,6 +355,20 @@ void ps2_report_show(const char *why, const EE_RegFrame *frame)
                    (unsigned)frame->a0[0], (unsigned)frame->a1[0], (unsigned)frame->v0[0]);
         scr_printf("  s0 %08x s1 %08x s2 %08x s3 %08x t9 %08x\n", (unsigned)frame->s0[0], (unsigned)frame->s1[0],
                    (unsigned)frame->s2[0], (unsigned)frame->s3[0], (unsigned)frame->t9[0]);
+        /* the code checked whole: the blocks that changed since the start,
+         * and the word at EPC, as memory holds it */
+        code_check(code_blocks);
+        if ((uintptr_t)frame->epc >= 0x00100000 && (uintptr_t)frame->epc < 0x02000000 && !(frame->epc & 3)) {
+            scr_printf("  the word at EPC: %08x\n",
+                       (unsigned)*(const volatile uint32_t *)((uintptr_t)frame->epc | 0x20000000));
+        }
+    }
+    if (code_told) {
+        scr_printf("  the code changed:");
+        for (uint32_t i = 0; i < code_told; i++) {
+            scr_printf(" %08x@%lu", (unsigned)code_changed[i], code_found[i]);
+        }
+        scr_printf("\n");
     }
     if (known) {
         scr_printf("  the game's thread: status %x, waits %u on %u%s\n", (unsigned)game.status,
@@ -344,6 +442,14 @@ void ps2_report_show(const char *why, const EE_RegFrame *frame)
         fprintf(stderr, "sa1: exception %u at EPC %08x, BadVAddr %08x, ra %08x, sp %08x\n",
                 (unsigned)((frame->cause >> 2) & 31), (unsigned)frame->epc, (unsigned)frame->badvaddr,
                 (unsigned)frame->ra[0], (unsigned)frame->sp[0]);
+        if ((uintptr_t)frame->epc >= 0x00100000 && (uintptr_t)frame->epc < 0x02000000 && !(frame->epc & 3)) {
+            const volatile uint32_t *w =
+                (const volatile uint32_t *)(((uintptr_t)frame->epc & ~(uintptr_t)31) | 0x20000000);
+
+            fprintf(stderr, "sa1: the words at %08x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                    (unsigned)(frame->epc & ~31U), (unsigned)w[0], (unsigned)w[1], (unsigned)w[2], (unsigned)w[3],
+                    (unsigned)w[4], (unsigned)w[5], (unsigned)w[6], (unsigned)w[7]);
+        }
     }
     ps2_log_commit();
     for (;;) {

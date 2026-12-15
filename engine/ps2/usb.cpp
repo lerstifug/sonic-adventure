@@ -14,7 +14,9 @@
  *            program looks for its own path on each massN: and goes to the
  *            folder where it lies
  *   mmceN:   a memory card emulator's SD card (SD2PSX, MemCard PRO 2), slot
- *            N + 1: iomanX, the serial ports' manager and MMCE's
+ *            N + 1: iomanX, the serial ports' manager and MMCE's. the
+ *            program looks for its own path on mmce0: and mmce1: and goes
+ *            to the folder where it lies
  *
  * the serial ports' manager is ps2sdk's, not the BIOS's: the pads' then go
  * on it (ps2_sio2_open, window.cpp). a drive takes a moment to mount after
@@ -59,28 +61,15 @@ int load(const char *name, unsigned char *irx, unsigned int size)
         sbv_patch_enable_lmb();
         rpc_open = true;
     }
+    /* a boot that stands here names the module it stood in (report.c) */
+    fprintf(stderr, "sa1: the IOP's %s loads\n", name);
     int id = SifExecModuleBuffer(irx, size, 0, nullptr, &ret);
 
     if (id < 0 || ret == 1) {
-        printf("sa1: the IOP's %s didn't load: %d, %d\n", name, id, ret);
+        fprintf(stderr, "sa1: the IOP's %s didn't load: %d, %d\n", name, id, ret);
         return 0;
     }
     return 1;
-}
-
-/* whether path's file opens, waiting up to tenths tenths of a second */
-bool there(const char *path, int tenths)
-{
-    for (int tries = 0; tries < tenths; tries++) {
-        FILE *self = fopen(path, "rb");
-
-        if (self != nullptr) {
-            fclose(self);
-            return true;
-        }
-        DelayThread(100000);
-    }
-    return false;
 }
 
 /* program's path on each massN:, N 0 to 9: its folder becomes the one
@@ -109,8 +98,46 @@ bool find_mass(const char *program, int tenths)
                     slash[1] = '\0';
                     chdir(path);
                 }
-                printf("sa1: the program lies at mass%d:, not %.*s\n", n, static_cast<int>(rest - program), program);
+                fprintf(stderr, "sa1: the program lies at mass%d:, not %.*s\n", n, static_cast<int>(rest - program), program);
             }
+            return true;
+        }
+        DelayThread(100000);
+    }
+    return false;
+}
+
+/* program's path on mmce0: or mmce1:, its folder the one relative paths
+ * read where the file lies. a launcher may name the device as it pleases:
+ * wLaunchELF started a USB run as mass:SA1/SONICADV.ELF, without its unit
+ * or the slash after the colon, so the path goes by what follows the
+ * colon, after a slash, on each unit. a path that named neither opened no
+ * file, the drive stood unmounted, and the run stopped before its log */
+bool find_mmce(const char *program, int tenths)
+{
+    const char *rest = strchr(program, ':');
+    char path[256];
+
+    if (rest == nullptr || strlen(rest) + 8 > sizeof path) {
+        return false;
+    }
+    rest += strspn(rest + 1, "/") + 1;
+    for (int tries = 0; tries < tenths; tries++) {
+        for (int n = 0; n < 2; n++) {
+            snprintf(path, sizeof path, "mmce%d:/%s", n, rest);
+            FILE *self = fopen(path, "rb");
+
+            if (self == nullptr) {
+                continue;
+            }
+            fclose(self);
+            if (strcmp(path, program) != 0) {
+                fprintf(stderr, "sa1: the program lies at %s, not %s\n", path, program);
+            }
+            char *slash = strrchr(path, '/');
+
+            slash[1] = '\0';
+            chdir(path);
             return true;
         }
         DelayThread(100000);
@@ -164,10 +191,10 @@ extern "C" int ps2_usb_open(const char *program)
             !load("mmceman", mmceman_irx, size_mmceman_irx)) {
             return 0;
         }
-        if (there(program, 50)) {
+        if (find_mmce(program, 50)) {
             return 1;
         }
-        printf("sa1: the memory card emulator holding %s didn't mount\n", program);
+        fprintf(stderr, "sa1: the memory card emulator holding %s didn't mount\n", program);
         return 0;
     }
     if (strncmp(program, "mass", 4) != 0) {
@@ -186,6 +213,6 @@ extern "C" int ps2_usb_open(const char *program)
     if (ps2_sio2_open() && load("mx4sio_bd", mx4sio_bd_irx, size_mx4sio_bd_irx) && find_mass(program, 30)) {
         return 1;
     }
-    printf("sa1: the drive holding %s didn't mount\n", program);
+    fprintf(stderr, "sa1: the drive holding %s didn't mount\n", program);
     return 0;
 }
