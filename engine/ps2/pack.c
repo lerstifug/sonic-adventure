@@ -173,8 +173,12 @@ struct view {
     char path[48];
 };
 
-/* the most bytes of a packed entry its stream decodes into memory */
+/* the most bytes of a packed entry its stream decodes into memory, and of
+ * one as it lies that its stream reads whole into memory at its open: a
+ * reader of small pieces, as fgets is of textures/files.txt, took a call to
+ * the IOP a byte unbuffered, 19,726 of them and 10 s from an MMCE */
 #define MEMORY_MOST (1024U * 1024U)
+#define SMALL_MOST (64U * 1024U)
 
 static int view_read(void *cookie, char *bytes, int count)
 {
@@ -235,8 +239,9 @@ FILE *ps2_pack_fopen(int pack, const char *path)
         !(v = calloc(1, sizeof *v))) {
         return NULL;
     }
-    /* a packed one, decoded whole into memory, which its reads take */
-    if (e->packed != 0 && (!(v->memory = malloc(e->size ? e->size : 1)) || ps2_pack_read(pack, e, v->memory) != 0)) {
+    /* a packed one, or a small one, whole into memory, which its reads take */
+    if ((e->packed != 0 || e->size <= SMALL_MOST) &&
+        (!(v->memory = malloc(e->size ? e->size : 1)) || ps2_pack_read(pack, e, v->memory) != 0)) {
         free(v->memory);
         free(v);
         return NULL;

@@ -144,8 +144,9 @@ void ps2_packs_open(void);
 /* the entry of path, or null where the pack isn't open or holds none */
 const struct pack_entry *ps2_pack_find(int pack, const char *path);
 /* path's file in the pack, to read, as a stream of its own that reads the
- * pack's bytes, unbuffered: one LZ4 packs of 1 MB or less decodes whole into
- * memory first. null where the pack holds none, or a larger one packed */
+ * pack's bytes, unbuffered: one of 64 KB or less reads whole into memory at
+ * the open, and one LZ4 packs of 1 MB or less decodes whole into memory.
+ * null where the pack holds none, or a larger one packed */
 FILE *ps2_pack_fopen(int pack, const char *path);
 /* the entry's bytes, decoded, into bytes, which holds its size: 0, or -1
  * where the pack's read failed or its bytes don't decode */
