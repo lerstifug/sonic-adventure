@@ -372,6 +372,71 @@ uint8_t *read_without_mips(FILE *in, long size, uint32_t &kept)
     return bytes;
 }
 
+/* a TIM2 file's bytes, read whole into bytes, without its pictures' mip
+ * levels, in place: each picture's head, top level and CLUT move down to
+ * where read_without_mips would put them, at 128 bytes' alignment, and its
+ * levels past the top go to 0. it gives the bytes kept, or 0 where the file
+ * isn't one it reads, its bytes as they were */
+uint32_t compact_without_mips(uint8_t *bytes, uint32_t size)
+{
+    ps2::Tim2Head head;
+
+    if (size < sizeof head) {
+        return 0;
+    }
+    memcpy(&head, bytes, sizeof head);
+    uint32_t first = head.format == 1 ? ps2::TIM2_ALIGN : sizeof head;
+
+    /* every picture whole within the file, before any moves */
+    for (uint32_t i = 0, at = first; i < head.pictures; i++) {
+        ps2::Tim2Picture p;
+
+        if (at + sizeof p + sizeof(ps2::Tim2Mips) > size) {
+            return 0;
+        }
+        memcpy(&p, bytes + at, sizeof p);
+        if (p.total == 0 || at + p.total > size) {
+            return 0;
+        }
+        at += p.total;
+    }
+    uint32_t at = first, to = first;
+
+    for (uint32_t i = 0; i < head.pictures; i++) {
+        ps2::Tim2Picture p;
+        ps2::Tim2Mips m;
+
+        memcpy(&p, bytes + at, sizeof p);
+        memcpy(&m, bytes + at + sizeof p, sizeof m);
+        uint32_t was = p.total;
+
+        if (p.mipmaps <= 1) {
+            memmove(bytes + to, bytes + at, p.total);
+            to += p.total;
+        } else {
+            uint32_t image = align_128(m.sizes[0]), clut = p.head_bytes + p.image_bytes;
+
+            /* the head and the top level, then the CLUT past the levels:
+             * each lies at or past where it goes */
+            memmove(bytes + to, bytes + at, p.head_bytes + m.sizes[0]);
+            memset(bytes + to + p.head_bytes + m.sizes[0], 0, image - m.sizes[0]);
+            memmove(bytes + to + p.head_bytes + image, bytes + at + clut, p.clut_bytes);
+            p.image_bytes = image;
+            p.total = align_128(p.head_bytes + image + p.clut_bytes);
+            memset(bytes + to + p.head_bytes + image + p.clut_bytes, 0,
+                   p.total - (p.head_bytes + image + p.clut_bytes));
+            for (uint32_t k = 1; k < 8; k++) {
+                m.sizes[k] = 0;
+            }
+            memcpy(bytes + to, &p, sizeof p);
+            memcpy(bytes + to + sizeof p, &m, sizeof m);
+            to += p.total;
+        }
+        at += was;
+    }
+    return to;
+}
+
 void close_tm2(Tim2 *t)
 {
     tm2_open.erase(t->name);
@@ -420,7 +485,13 @@ Tim2 *open_tm2(uint32_t file)
      * or read_without_mips's pieces, a few to a picture, where a buffer
      * read past each piece what the next seek dropped */
     setvbuf(in, nullptr, _IONBF, 0);
-    t->bytes = short_heap ? read_without_mips(in, size, t->size) : nullptr;
+    /* where the heap has room for the whole file a while, as a lean stage's
+     * does, the file reads whole at one call and drops its mips in place:
+     * read_without_mips's few calls to a picture took Station Square's
+     * ADVSS01.tm2 3.6 s on an MMCE, where its 3 MB whole take 2.8 */
+    bool whole_first = short_heap && room >= static_cast<uint32_t>(size) + MIPS_HEAP_KEEP;
+
+    t->bytes = short_heap && !whole_first ? read_without_mips(in, size, t->size) : nullptr;
     t->mipless = t->bytes != nullptr;
     if (t->bytes == nullptr) {
         t->size = static_cast<uint32_t>(size);
@@ -435,6 +506,19 @@ Tim2 *open_tm2(uint32_t file)
         return nullptr;
     }
     fclose(in);
+    if (whole_first && !t->mipless) {
+        uint32_t kept = compact_without_mips(t->bytes, t->size);
+
+        /* the heap's realloc to less keeps the block where it lies, at its
+         * alignment, and frees the rest */
+        if (kept != 0) {
+            void *shrunk = realloc(t->bytes, kept);
+
+            t->bytes = shrunk != nullptr ? static_cast<uint8_t *>(shrunk) : t->bytes;
+            t->size = kept;
+            t->mipless = true;
+        }
+    }
     ps2::Tim2Head head;
 
     memcpy(&head, t->bytes, sizeof head);
