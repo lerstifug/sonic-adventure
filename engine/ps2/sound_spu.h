@@ -13,6 +13,7 @@
  * plays in the mixer, as before */
 #include "pspkernel.h"
 #include "spu.h"
+#include "../native/pack.h"
 #include "vab.h"
 
 #include <vector>
@@ -106,8 +107,11 @@ void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
     ps2::VabHead head{};
 
     snprintf(path, sizeof path, "sound/%08x.vag", static_cast<unsigned>(crc));
-    FILE *in = fopen(path, "rb");
+    /* from the data's pack, or loose where it holds none (engine/ps2/pack.c):
+     * the buffer below takes its small reads a piece at a time */
+    FILE *in = ps2_pack_fopen(PACK_DATA, path);
 
+    in = in != nullptr ? in : fopen(path, "rb");
     /* the head and the samples' table in small reads, and the samples in
      * pieces, through a buffer of 64 KB: stdio's own of 1 KB read each
      * piece a KB at a call to the IOP, which on an MMCE took a bank's 240

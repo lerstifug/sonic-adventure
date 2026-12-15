@@ -22,6 +22,7 @@
 #endif
 
 #include "native.h"
+#include "pack.h"
 #include "sa_engine.h"
 
 #define GDD_ERR_OK 0
@@ -166,6 +167,18 @@ static FILE *open_nocase(const char *name)
 {
     char path[1024];
 
+#ifdef _EE
+    /* the disc's pack first: the streams, which it leaves out, are files of
+     * their own (engine/ps2/pack.c) */
+    {
+        FILE *packed;
+
+        snprintf(path, sizeof path, "%s%s%s", directory, directory[0] ? "/" : "", name);
+        if ((packed = ps2_pack_fopen(PACK_DISC, path))) {
+            return packed;
+        }
+    }
+#endif
 #ifdef SA_SMALL
     int wrote = snprintf(path, sizeof path, "%s/%s%s%s", native_disc, directory,
                          directory[0] ? "/" : "", name);
@@ -454,6 +467,21 @@ int32_t gdFsChangeDir(const char *name)
     } else {
         size_t used = strlen(directory);
 
+#ifdef _EE
+        /* a folder the disc's pack holds, where no loose folder need lie */
+        {
+            const struct pack_entry *folder;
+
+            snprintf(path, sizeof path, "%s%s%s", directory, used ? "/" : "", name);
+            if ((folder = ps2_pack_find(PACK_DISC, path)) && folder->packed == SA_PACK_FOLDER) {
+                if (strlen(path) >= sizeof directory) {
+                    return GDD_ERR_NOTFOUND;
+                }
+                snprintf(directory, sizeof directory, "%s", path);
+                return GDD_ERR_OK;
+            }
+        }
+#endif
         if (!find_nocase(name, path, sizeof path)) {
             return GDD_ERR_NOTFOUND;
         }

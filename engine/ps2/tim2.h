@@ -25,6 +25,7 @@
 #define PS2_TIM2_H
 
 #include <stdint.h>
+#include <string.h>
 
 namespace ps2 {
 
@@ -127,6 +128,77 @@ struct Lent {
 inline uint32_t csm1_place(uint32_t i)
 {
     return (i & ~0x18U) | (i & 0x08U) << 1 | (i & 0x10U) >> 1;
+}
+
+/* n up to TIM2's alignment of 128 bytes */
+inline uint32_t tim2_align(uint32_t n)
+{
+    return (n + 127) & ~127U;
+}
+
+/* a TIM2 file's bytes, read whole into bytes, without its pictures' mip
+ * levels, in place: each picture's head, top level and CLUT move down to
+ * where read_without_mips would put them, at 128 bytes' alignment, and its
+ * levels past the top go to 0. it gives the bytes kept, or 0 where the file
+ * isn't one it reads, its bytes as they were */
+inline uint32_t compact_without_mips(uint8_t *bytes, uint32_t size)
+{
+    Tim2Head head;
+
+    if (size < sizeof head) {
+        return 0;
+    }
+    memcpy(&head, bytes, sizeof head);
+    uint32_t first = head.format == 1 ? TIM2_ALIGN : sizeof head;
+
+    /* every picture whole within the file, before any moves */
+    for (uint32_t i = 0, at = first; i < head.pictures; i++) {
+        Tim2Picture p;
+
+        if (at + sizeof p + sizeof(Tim2Mips) > size) {
+            return 0;
+        }
+        memcpy(&p, bytes + at, sizeof p);
+        if (p.total == 0 || at + p.total > size) {
+            return 0;
+        }
+        at += p.total;
+    }
+    uint32_t at = first, to = first;
+
+    for (uint32_t i = 0; i < head.pictures; i++) {
+        Tim2Picture p;
+        Tim2Mips m;
+
+        memcpy(&p, bytes + at, sizeof p);
+        memcpy(&m, bytes + at + sizeof p, sizeof m);
+        uint32_t was = p.total;
+
+        if (p.mipmaps <= 1) {
+            memmove(bytes + to, bytes + at, p.total);
+            to += p.total;
+        } else {
+            uint32_t image = tim2_align(m.sizes[0]), clut = p.head_bytes + p.image_bytes;
+
+            /* the head and the top level, then the CLUT past the levels:
+             * each lies at or past where it goes */
+            memmove(bytes + to, bytes + at, p.head_bytes + m.sizes[0]);
+            memset(bytes + to + p.head_bytes + m.sizes[0], 0, image - m.sizes[0]);
+            memmove(bytes + to + p.head_bytes + image, bytes + at + clut, p.clut_bytes);
+            p.image_bytes = image;
+            p.total = tim2_align(p.head_bytes + image + p.clut_bytes);
+            memset(bytes + to + p.head_bytes + image + p.clut_bytes, 0,
+                   p.total - (p.head_bytes + image + p.clut_bytes));
+            for (uint32_t k = 1; k < 8; k++) {
+                m.sizes[k] = 0;
+            }
+            memcpy(bytes + to, &p, sizeof p);
+            memcpy(bytes + to + sizeof p, &m, sizeof m);
+            to += p.total;
+        }
+        at += was;
+    }
+    return to;
 }
 
 } // namespace ps2

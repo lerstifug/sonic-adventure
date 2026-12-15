@@ -428,6 +428,34 @@ $(PS2)/game/movies/report.csv: $(PS2)/movies_split $(CONFIG)/SHA256SUMS
 	$(Q)$< $(abspath orig) $(abspath $(PS2)/game)
 ps2: $(PS2)/game/movies/report.csv
 
+# The packs the console reads its files from, each opened once and kept
+# open (engine/ps2/PACKS.md, engine/tools/pack.cpp): the disc's files but
+# its streams, the music, the voices and the movies, which stay files of
+# their own; the textures and the sound banks made for the PS2, packed by
+# LZ4, each TIM2 with an entry without its mips besides; and the programs,
+# packed by LZ4, made again with each program. Each lays its files in the
+# order engine/ps2/pack_order.txt gives, the order a run first read them.
+# orig/ holds the GD-ROM's tracks and the host's program beside the disc's
+# files, which the disc's pack leaves out
+$(PS2)/pack: engine/tools/pack.cpp engine/native/pack.h engine/ps2/tim2.h $(PS2_NEEDS)
+	@$(call status,c++,$@)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(CXX) $(PS2_PACK_FLAGS) -Iengine/native -o $@ $<
+PS2_PACK_ORDER := engine/ps2/pack_order.txt
+$(PS2)/game/SA1DISC.PAK: $(PS2)/pack $(CONFIG)/SHA256SUMS $(PS2_PACK_ORDER)
+	@$(call status,pack,$@)
+	$(Q)mkdir -p $(@D)
+	$(Q)$< $@ -x .ADX,.AFS,.SFD,.EXE,.DLL,.RAW,.GDI,.CUE,.LNK -n '(TRACK' -o $(PS2_PACK_ORDER) $(abspath orig)
+$(PS2)/game/SA1DATA.PAK: $(PS2)/pack $(PS2)/game/textures/report.csv $(PS2)/game/textures/resident.txt \
+		$(PS2)/game/sound/report.csv $(PS2)/game/textures.pak $(PS2_PACK_ORDER)
+	@$(call status,pack,$@)
+	$(Q)$< $@ -z -m -x .CSV -o $(PS2_PACK_ORDER) $(PS2)/game/textures=TEXTURES $(PS2)/game/sound=SOUND \
+		$(PS2)/game/textures.bin $(PS2)/game/textures.pak
+$(PS2)/game/SA1PROG.PAK: $(PS2)/pack $(PS2)/game/SONICADV.ELF $(PS2_PACK_ORDER)
+	@$(call status,pack,$@)
+	$(Q)$< $@ -z -o $(PS2_PACK_ORDER) $(PS2)/game/programs=PROGRAMS
+ps2: $(PS2)/game/SA1DISC.PAK $(PS2)/game/SA1DATA.PAK $(PS2)/game/SA1PROG.PAK
+
 # PS2_OUT, from the environment, puts the slice's objects and links outside
 # the tree: on WSL, its own filesystem, where a file's every open and read
 # isn't a round trip to Windows, as /mnt/'s are. A run still reads its
@@ -442,7 +470,12 @@ ps2: $(PS2)/game/movies/report.csv
 PS2_RUN ?= build/engine/ps2/game
 ifneq ($(abspath $(PS2)),$(abspath build/engine/ps2))
 ps2: $(PS2_RUN)/SONICADV.ELF $(PS2_RUN)/textures.pak $(PS2_RUN)/textures/report.csv \
-	$(PS2_RUN)/textures/resident.txt $(PS2_RUN)/sound/report.csv $(PS2_RUN)/movies/report.csv
+	$(PS2_RUN)/textures/resident.txt $(PS2_RUN)/sound/report.csv $(PS2_RUN)/movies/report.csv \
+	$(PS2_RUN)/SA1DISC.PAK $(PS2_RUN)/SA1DATA.PAK $(PS2_RUN)/SA1PROG.PAK
+$(PS2_RUN)/SA1DISC.PAK $(PS2_RUN)/SA1DATA.PAK $(PS2_RUN)/SA1PROG.PAK: $(PS2_RUN)/%: $(PS2)/game/%
+	@$(call status,copy,$@)
+	$(Q)mkdir -p $(@D)
+	$(Q)cp $< $@
 $(PS2_RUN)/movies/report.csv: $(PS2)/game/movies/report.csv
 	@$(call status,copy,$(@D))
 	$(Q)mkdir -p $(@D)

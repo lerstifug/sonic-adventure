@@ -3,7 +3,10 @@
  * vsyncs ends. the folder holds what a run reads, as the PSP's does
  * (engine/psp/main.c):
  *
- *   disc/        the disc's files, 1ST_READ.BIN among them
+ *   SA1DISC.PAK  the disc's files but its streams, a pack (engine/ps2/PACKS.md)
+ *   SA1DATA.PAK  the textures and the sound banks made for the PS2, a pack
+ *   SA1PROG.PAK  the build's programs, a pack
+ *   disc/        the disc's streams, or all its files, 1ST_READ.BIN among them
  *   programs/    the build's programs, which loads.c reads
  *   names.bin    the build's names, which symbols.c reads
  *   settings.txt the run's settings, where the player keeps any
@@ -15,7 +18,8 @@
  * report, quit N quits the stage after that many vsyncs as the pause menu
  * does, keys FILE plays FILE's script of keys in the pad's place
  * (engine/native/pads.c), record FILE tapes the live pad's each change, and
- * replay FILE plays such a tape back, trace 1 has the log name each file the game
+ * replay FILE plays such a tape back, loose 1 reads the files from the
+ * folders and not from the packs (engine/ps2/PACKS.md), trace 1 has the log name each file the game
  * opens and each program it loads, video 480p or 480i sets the screen's
  * mode, 480p by default, deflicker 0 turns 480i's flicker filter off,
  * fields 1 draws 480i a field's 224 lines at a time, and
@@ -36,11 +40,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "draw.h"
 #include "names.h"
 #include "native.h"
+#include "pack.h"
 #include "psp.h"
 
 #define DISC "disc"
@@ -251,7 +257,8 @@ void native_vsync(void)
         native_report("at ten seconds");
     }
     if (native_trace && native_vsyncs % 120 == 0) {
-        fprintf(stderr, "sa1: alive at vsync %lu\n", native_vsyncs);
+        fprintf(stderr, "sa1: alive at vsync %lu, %lu ms from the start\n", native_vsyncs,
+                (unsigned long)(clock() / (CLOCKS_PER_SEC / 1000)));
     }
     /* the player's path, twice a second, where the trace asks */
     if (native_trace && native_vsyncs % 30 == 0) {
@@ -305,6 +312,11 @@ static int take_target(const char *name, const char *value)
     }
     if (!strcmp(name, "vsyncs")) {
         last_vsync = strtoul(value, NULL, 10);
+        return 1;
+    }
+    /* loose 1 reads the folders' files, not the packs (engine/ps2/pack.c) */
+    if (!strcmp(name, "loose")) {
+        ps2_packs_loose = atoi(value) != 0;
         return 1;
     }
     if (!strcmp(name, "quit")) {
@@ -470,6 +482,7 @@ int main(int argc, char **argv)
     if (catching) {
         ps2_report_catch();
     }
+    ps2_packs_open();
     if (!(first = native_disc_file("1ST_READ.BIN"))) {
         stand("no disc: the folder disc, beside the program, holds the "
               "disc's files, 1ST_READ.BIN among them");
@@ -494,6 +507,8 @@ int main(int argc, char **argv)
             stand("the drive the second argument names didn't mount");
         }
         native_program_folder = "host:programs/";
+        /* the drive's packs, and the host's of the programs */
+        ps2_packs_open();
         {
             void ps2_log_shadow(const char *path);
 
