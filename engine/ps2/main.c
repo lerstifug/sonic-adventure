@@ -65,6 +65,7 @@ int native_trace;
 void (*native_pace)(void);
 static unsigned long last_vsync, quit_vsync;
 static int crash_test, catching = 1, watching = 1;
+static uint32_t crash_at;
 /* the program's path as its start named it, and as usb.cpp found it on its
  * drive, empty for one started elsewhere: a mend of its code reads it */
 static const char *program_named;
@@ -305,6 +306,19 @@ void native_vsync(void)
             ps2_code_mend(ps2_program_path[0] ? ps2_program_path : program_named);
         }
     }
+    /* crash 5 and 6: a trap over the code at crash_at, as a launcher's
+     * leftover wrote 00000001 over sonic_set_walk_action, which Sonic's first
+     * event ran at its end: 5 mends it from the program's file, as the
+     * start does, and 6 leaves it, so the trap shows where the code runs */
+    if ((crash_test == 5 || crash_test == 6) && crash_at && native_vsyncs == 300) {
+        fprintf(stderr, "sa1: the settings' crash %d writes a trap over the code at %08x\n", crash_test,
+                (unsigned)crash_at);
+        *(volatile uint32_t *)((crash_at & ~3U) | 0x20000000) = 0x00000034;
+        FlushCache(2);
+        if (crash_test == 5) {
+            ps2_code_mend(ps2_program_path[0] ? ps2_program_path : program_named);
+        }
+    }
     if (crash_test == 3 && native_vsyncs == 1500) {
         __asm__ volatile("teq $0, $0");
     }
@@ -429,9 +443,11 @@ static int take_target(const char *name, const char *value)
         return 1;
     }
     /* crash 1 or 2: at vsync 300 the run takes an exception, or freezes, to
-     * show report.c's screen */
+     * show report.c's screen. crash 5 or 6 ADDRESS: a trap over the code at
+     * ADDRESS, in hex, mended or left */
     if (!strcmp(name, "crash")) {
         crash_test = atoi(value);
+        crash_at = strchr(value, ' ') ? strtoul(strchr(value, ' ') + 1, NULL, 16) : 0;
         return 1;
     }
     if (!strcmp(name, "watch")) {
