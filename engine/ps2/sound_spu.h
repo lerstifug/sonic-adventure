@@ -108,6 +108,13 @@ void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
     snprintf(path, sizeof path, "sound/%08x.vag", static_cast<unsigned>(crc));
     FILE *in = fopen(path, "rb");
 
+    /* the head and the samples' table in small reads, and the samples in
+     * pieces, through a buffer of 64 KB: stdio's own of 1 KB read each
+     * piece a KB at a call to the IOP, which on an MMCE took a bank's 240
+     * KB 4.5 s (textures.cpp's tm2) */
+    if (in != nullptr) {
+        setvbuf(in, nullptr, _IOFBF, 64 * 1024);
+    }
     if (in == nullptr || fread(&head, sizeof head, 1, in) != 1 || head.magic != ps2::VAB_MAGIC ||
         spu_sample_count_ + head.samples > SPU_SAMPLES) {
         fprintf(stderr, "sa1: no VAG of a bank of %u bytes, %s: the mixer plays it\n", static_cast<unsigned>(bytes),

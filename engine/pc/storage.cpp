@@ -213,6 +213,11 @@ sa_result sa_storage_read(sa_engine *engine, const char *name, void *buffer,
     if (!(in = fopen(name, "rb"))) {
         return missing(name) ? SA_ERR_MISSING : SA_ERR_IO;
     }
+#ifdef SA_SMALL
+    /* read whole at one call: a small host's buffer of 1 KB took the PS2's
+     * card of 128 KB 128 calls to the IOP from an MMCE */
+    setvbuf(in, nullptr, _IONBF, 0);
+#endif
     if (fstat(fileno(in), &about) != 0) {
         fclose(in);
         return SA_ERR_IO;

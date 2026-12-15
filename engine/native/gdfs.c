@@ -156,6 +156,30 @@ static int entry_nocase(const char *folder, const char *name, char *out,
 }
 
 /* name's entry in the current directory, as the disc spells it, in out */
+static int find_nocase(const char *name, char *out, size_t size);
+
+/* name in the current directory, open to read, or null. a small host's names
+ * open in any case (entry_nocase), so its path goes to fopen as asked: the
+ * open entry_nocase tries first was a second open of each file, some 30 ms
+ * on an MMCE's card */
+static FILE *open_nocase(const char *name)
+{
+    char path[1024];
+
+#ifdef SA_SMALL
+    int wrote = snprintf(path, sizeof path, "%s/%s%s%s", native_disc, directory,
+                         directory[0] ? "/" : "", name);
+
+    return wrote >= 0 && (size_t)wrote < sizeof path
+               ? native_buffered(fopen(path, "rb"))
+               : NULL;
+#else
+    return find_nocase(name, path, sizeof path)
+               ? native_buffered(fopen(path, "rb"))
+               : NULL;
+#endif
+}
+
 static int find_nocase(const char *name, char *out, size_t size)
 {
     char path[512];
@@ -169,11 +193,7 @@ static int find_nocase(const char *name, char *out, size_t size)
 
 FILE *native_disc_file(const char *name)
 {
-    char path[1024];
-
-    return find_nocase(name, path, sizeof path)
-               ? native_buffered(fopen(path, "rb"))
-               : NULL;
+    return open_nocase(name);
 }
 
 uint32_t native_disc_file_id(const char *name)
@@ -464,7 +484,6 @@ static void cant_read(const char *name, const char *why)
  * size, or sizes past them, doesn't open */
 struct gdfs *gdFsOpen(const char *name, void *dirrec)
 {
-    char path[1024];
     FILE *file;
     long size = 0;
     const char *why = NULL;
@@ -476,8 +495,7 @@ struct gdfs *gdFsOpen(const char *name, void *dirrec)
         fprintf(stderr, "sa1: open %s, at vsync %lu\n", name, native_vsyncs);
     }
 #endif
-    if (!find_nocase(name, path, sizeof path) ||
-        !(file = native_buffered(fopen(path, "rb")))) {
+    if (!(file = open_nocase(name))) {
         fprintf(stderr, "sa1: no file %s on the disc\n", name);
         return NULL;
     }

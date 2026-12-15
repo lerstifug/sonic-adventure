@@ -301,18 +301,33 @@ uint8_t *read_without_mips(FILE *in, long size, uint32_t &kept)
         return nullptr;
     }
     uint32_t first = head.format == 1 ? ps2::TIM2_ALIGN : sizeof head, total = first;
+    /* each picture's head and its levels' sizes, read once at one call */
+    struct Heads {
+        ps2::Tim2Picture p;
+        ps2::Tim2Mips m;
+    };
+    static_assert(sizeof(Heads) == sizeof(ps2::Tim2Picture) + sizeof(ps2::Tim2Mips), "a picture's heads lie together");
+    std::vector<Heads> heads(head.pictures);
 
     /* the bytes they come to */
     for (uint32_t i = 0, at = first; i < head.pictures; i++) {
-        ps2::Tim2Picture p;
-        ps2::Tim2Mips m{};
+        Heads &h = heads[i];
+        uint32_t want = static_cast<uint32_t>(sizeof h);
 
-        if (at + sizeof p > static_cast<uint32_t>(size) || fseek(in, at, SEEK_SET) != 0 ||
-            fread(&p, sizeof p, 1, in) != 1 || p.total == 0 || (p.mipmaps > 1 && fread(&m, sizeof m, 1, in) != 1)) {
+        memset(&h, 0, sizeof h);
+        if (at + sizeof h.p > static_cast<uint32_t>(size) || fseek(in, at, SEEK_SET) != 0) {
             return nullptr;
         }
-        total += p.mipmaps > 1 ? align_128(p.head_bytes + align_128(m.sizes[0]) + p.clut_bytes) : p.total;
-        at += p.total;
+        want = at + want > static_cast<uint32_t>(size) ? static_cast<uint32_t>(size) - at : want;
+        if (fread(&h, 1, want, in) != want || h.p.total == 0 ||
+            (h.p.mipmaps > 1 && want < sizeof h)) {
+            return nullptr;
+        }
+        if (h.p.mipmaps <= 1) {
+            memset(&h.m, 0, sizeof h.m);
+        }
+        total += h.p.mipmaps > 1 ? align_128(h.p.head_bytes + align_128(h.m.sizes[0]) + h.p.clut_bytes) : h.p.total;
+        at += h.p.total;
     }
     uint8_t *bytes = static_cast<uint8_t *>(memalign(128, total));
 
@@ -322,24 +337,22 @@ uint8_t *read_without_mips(FILE *in, long size, uint32_t &kept)
     memset(bytes, 0, total);
     memcpy(bytes, &head, sizeof head);
     for (uint32_t i = 0, at = first, to = first; i < head.pictures; i++) {
-        ps2::Tim2Picture p;
-        ps2::Tim2Mips m{};
-        bool ok = fseek(in, at, SEEK_SET) == 0 && fread(&p, sizeof p, 1, in) == 1;
+        ps2::Tim2Picture p = heads[i].p;
+        ps2::Tim2Mips m = heads[i].m;
+        bool ok = true;
 
-        if (ok && p.mipmaps <= 1) {
+        if (p.mipmaps <= 1) {
             ok = fseek(in, at, SEEK_SET) == 0 && fread(bytes + to, 1, p.total, in) == p.total;
             at += p.total;
             to += p.total;
-        } else if (ok) {
-            uint32_t was = p.total, image = 0;
+        } else {
+            uint32_t was = p.total, image = align_128(m.sizes[0]);
 
-            ok = fread(&m, sizeof m, 1, in) == 1;
-            image = align_128(m.sizes[0]);
-            /* the head, then the top level, then the CLUT past it */
-            ok = ok && fseek(in, at, SEEK_SET) == 0 && fread(bytes + to, 1, p.head_bytes, in) == p.head_bytes &&
-                 fread(bytes + to + p.head_bytes, 1, m.sizes[0], in) == m.sizes[0] &&
-                 fseek(in, at + p.head_bytes + p.image_bytes, SEEK_SET) == 0 &&
-                 fread(bytes + to + p.head_bytes + image, 1, p.clut_bytes, in) == p.clut_bytes;
+            /* the head and the top level, then the CLUT past the levels */
+            ok = fseek(in, at, SEEK_SET) == 0 &&
+                 fread(bytes + to, 1, p.head_bytes + m.sizes[0], in) == p.head_bytes + m.sizes[0] &&
+                 (p.clut_bytes == 0 || (fseek(in, at + p.head_bytes + p.image_bytes, SEEK_SET) == 0 &&
+                                        fread(bytes + to + p.head_bytes + image, 1, p.clut_bytes, in) == p.clut_bytes));
             p.image_bytes = image;
             p.total = align_128(p.head_bytes + image + p.clut_bytes);
             for (uint32_t k = 1; k < 8; k++) {
@@ -400,6 +413,13 @@ Tim2 *open_tm2(uint32_t file)
 
     t->name = named->second;
     t->size = static_cast<uint32_t>(size);
+    /* stdio's buffer is BUFSIZ, 1 KB (files.c's fstat), and newlib reads a
+     * buffered file's fread a buffer at a time: each a call to the IOP,
+     * some 3 ms on an MMCE, which took a 2.8 MB file 11 s. unbuffered,
+     * newlib reads each fread at one call into its place: the whole file,
+     * or read_without_mips's pieces, a few to a picture, where a buffer
+     * read past each piece what the next seek dropped */
+    setvbuf(in, nullptr, _IONBF, 0);
     t->bytes = short_heap ? read_without_mips(in, size, t->size) : nullptr;
     t->mipless = t->bytes != nullptr;
     if (t->bytes == nullptr) {

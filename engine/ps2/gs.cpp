@@ -2443,7 +2443,7 @@ void open_screen(Held &r)
     }
     fprintf(stderr,
             "sa1: the GS's screen is %dx%d, %s, two buffers at 32 bits at %u and %u, the depth at 24 at %u; "
-            "%u bytes of its memory free for textures; the display's DH %u, MAGV %u, DY %u\n",
+            "%u bytes of its memory free for textures; the display's DH %u, MAGV %u, DY %u, DW %u, MAGH %u, DX %u\n",
             SCREEN_W, screen_height(),
             ps2_interlaced ? (ps2_fields      ? "480i, a field's lines shown in both"
                               : ps2_deflicker ? "480i, its flicker filtered"
@@ -2451,7 +2451,8 @@ void open_screen(Held &r)
                            : "480p",
             static_cast<unsigned>(gs->ScreenBuffer[0]), static_cast<unsigned>(gs->ScreenBuffer[1]),
             static_cast<unsigned>(gs->ZBuffer), 4U * 1024 * 1024 - gs->CurrentPointer, static_cast<unsigned>(gs->DH),
-            static_cast<unsigned>(gs->MagV), static_cast<unsigned>(gs->StartY));
+            static_cast<unsigned>(gs->MagV), static_cast<unsigned>(gs->StartY), static_cast<unsigned>(gs->DW),
+            static_cast<unsigned>(gs->MagH), static_cast<unsigned>(gs->StartX));
 }
 
 /* the PowerVR's register at address, as Ninja's setters wrote it */

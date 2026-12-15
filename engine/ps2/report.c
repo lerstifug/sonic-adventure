@@ -61,6 +61,7 @@ static int shadow_fd = -1;
 static void log_buffer_set(FILE *log);
 
 int __real__write(int fd, const void *bytes, size_t count);
+void ps2_file_wrote(int fd, int wrote); /* files.c */
 int __wrap__write(int fd, const void *bytes, size_t count);
 
 int __wrap__write(int fd, const void *bytes, size_t count)
@@ -81,9 +82,11 @@ int __wrap__write(int fd, const void *bytes, size_t count)
     }
     int wrote = __real__write(fd, bytes, count);
 
+    ps2_file_wrote(fd, wrote);
+
     /* the drive's copy takes the log's writes too */
     if (fd >= 0 && fd == log_fd && shadow_fd >= 0) {
-        __real__write(shadow_fd, bytes, count);
+        ps2_file_wrote(shadow_fd, __real__write(shadow_fd, bytes, count));
     }
     return wrote;
 }
