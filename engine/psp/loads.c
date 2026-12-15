@@ -98,6 +98,13 @@ static char *program_place(const struct program_head *head, const char *file)
     if (head->magic != PROGRAM_MAGIC) {
         port_stop("PROGRAM", file, 0);
     }
+    /* a program of another link calls and writes other places (names.h) */
+    if (head->mark != psp_build_mark) {
+        fprintf(stderr, "sa1: %s is another build's, mark %08x, not %08x\n", file,
+                (unsigned)head->mark, (unsigned)psp_build_mark);
+        fprintf(stderr, "sa1: copy SONICADV.ELF, names.bin and SA1PROG.PAK from one build\n");
+        port_stop("BUILD", file, head->mark);
+    }
     /* the link placed the program for a base, and its words hold addresses
      * of the program's own beside it */
     if (head->base != psp_base()) {
@@ -193,7 +200,7 @@ static int take_program(void *with, const uint8_t *bytes, uint32_t count)
 static int program_from_pack(const char *path)
 {
     const struct pack_entry *e = ps2_pack_find(PACK_PROGRAMS, path);
-    struct taking t = {{0, 0, 0, 0, 0}, path, NULL, 0, NULL, 0, 0};
+    struct taking t = {{0, 0, 0, 0, 0, 0}, path, NULL, 0, NULL, 0, 0};
     FILE *names = NULL;
 
     if (!e) {

@@ -42,6 +42,7 @@ import re
 import struct
 import subprocess
 import sys
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -155,11 +156,12 @@ def undefined(rows):
     return {name for name, _, _, _, _, section in rows if section == 'UND' and name}
 
 
-def names_table(rows, wanted, moved, console):
+def names_table(rows, wanted, moved, console, mark):
     """a table of names (engine/psp/names.h): each object of rows that
     wanted names, with task.c's objects first, as symbols.c adds them. the
     PSP has no memory for a name of each function, and its program names one
-    by where it lies (engine/psp/symbols.c). an address goes down by moved"""
+    by where it lies (engine/psp/symbols.c). an address goes down by moved.
+    mark is the link's, for names.bin, and 0 for a program's table"""
     kept, in_task = [], False
     for name, address, size, kind, _, section in rows:
         if kind == 'FILE':
@@ -174,10 +176,16 @@ def names_table(rows, wanted, moved, console):
             places[name] = len(text)
             text += name.encode() + b'\0'
         out += struct.pack('<4I', address, size, int(code), places[name])
-    return struct.pack('<4I', NAMES_MAGIC, len(kept), len(text), console) + bytes(out) + bytes(text)
+    return struct.pack('<5I', NAMES_MAGIC, len(kept), len(text), console, mark) + bytes(out) + bytes(text)
 
 
-def console_source(labels, words):
+def build_mark(*parts):
+    """the link's mark (engine/psp/names.h): a CRC of what binds the program
+    and its programs to each other, never 0"""
+    return zlib.crc32(repr(parts).encode()) or 1
+
+
+def console_source(labels, words, mark):
     lines = ['    .section .bss.console, "aw", @nobits', '    .globl console_ram', '    .type console_ram, @object',
              '    .balign 64', 'console_ram:', f'    .space {RAM_SIZE:#x}', f'    .size console_ram, {RAM_SIZE:#x}']
     # the zeros that stand for the console's registers and its store queues
@@ -187,8 +195,10 @@ def console_source(labels, words):
                   f'    .space {size:#x}', f'    .size {name}, {size:#x}']
     for name, offset in sorted(labels.items()):
         lines += [f'    .globl {name}', f'    .set {name}, console_ram + {offset:#x}']
-    if words:
-        lines.append('    .data')
+    # the link's mark (engine/psp/names.h): a word of its own, whose value
+    # alone differs between the passes
+    lines += ['    .data', '    .balign 4', '    .globl psp_build_mark', '    .type psp_build_mark, @object',
+              '    .size psp_build_mark, 4', 'psp_build_mark:', f'    .word {mark:#x}']
     for name, offset in sorted(words.items()):
         lines += ['    .balign 4', f'    .globl {name}', f'    .type {name}, @object', f'    .size {name}, 4',
                   f'{name}:', f'    .word console_ram + {offset:#x}']
@@ -202,9 +212,9 @@ def link(directory, placed, programs, words):
     wanted_statics = set(re.findall(r'=\s*"(\w+)"',
                                     STATICS.search((ROOT / 'engine/sa1/records.c').read_text())[1]))
 
-    def main_link(out, labels, held):
+    def main_link(out, labels, held, mark):
         source = work / f'{out.stem}.console.s'
-        source.write_text(console_source(labels, held))
+        source.write_text(console_source(labels, held, mark))
         run(tool('as'), '-G0', '-o', source.with_suffix('.o'), source)
         run(*words, source.with_suffix('.o'), '-o', out)
         return table(out)
@@ -220,7 +230,7 @@ def link(directory, placed, programs, words):
     # names' values alone
     first = main_link(work / 'main.first.elf',
                       {**dict.fromkeys(every, 0), **{f[0]: 0 for f in placed_rows if f[1] != '='}},
-                      {fields[0]: 0 for fields in placed_rows if fields[1] == '='})
+                      {fields[0]: 0 for fields in placed_rows if fields[1] == '='}, 0)
     main_first = globals_of(first)
     console = main_first['console_ram']
 
@@ -286,7 +296,10 @@ def link(directory, placed, programs, words):
             held[fields[0]] = end
         elif len(fields) == 3:
             labels[fields[0]] = console_offset(int(fields[1], 0))
-    final = main_link(directory / 'main.elf', labels, held)
+    # the mark: the program's layout, and where it finds the programs'
+    # names and the images' ends
+    mark = build_mark(sorted(main_first.items()), sorted(labels.items()), sorted(held.items()))
+    final = main_link(directory / 'main.elf', labels, held, mark)
     main_final = globals_of(final)
     moved = sorted((address, name) for name, address in main_first.items()
                    if name not in labels and main_final.get(name) != address)
@@ -358,11 +371,11 @@ def link(directory, placed, programs, words):
         # objcopy writes no byte past the last section's, and the image runs
         # to __image_end
         held_bytes += bytes(own['__image_end'] - origin - len(held_bytes))
-        head = struct.pack('<5I', PROGRAM_MAGIC, BASE, origin, len(held_bytes), own['__program_end'] - origin -
-                           len(held_bytes))
-        names = names_table(rows, HEAD.fullmatch, BASE, 0)
+        head = struct.pack('<6I', PROGRAM_MAGIC, BASE, origin, len(held_bytes), own['__program_end'] - origin -
+                           len(held_bytes), mark)
+        names = names_table(rows, HEAD.fullmatch, BASE, 0, 0)
         (out / 'programs' / f'{program.upper()}.BIN').write_bytes(head + held_bytes + names)
-    (out / 'names.bin').write_bytes(names_table(final, lambda name: name in wanted_statics, 0, console))
+    (out / 'names.bin').write_bytes(names_table(final, lambda name: name in wanted_statics, 0, console, mark))
     print(f'{directory}/main.elf: the program, and {len(programs)} programs, the largest '
           f'{max(ends[p] - origin_of(p) for p in programs):#x} bytes')
 

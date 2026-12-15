@@ -116,9 +116,9 @@ HEAP_ALIGNMENT = 32
 LINKER = {'__executable_start', 'etext', 'edata', 'end', '__data_start', '_end',
           '_GLOBAL_OFFSET_TABLE_', 'syCacheICI_P2_'}
 # the names the PSP's link script and its start files define, and the
-# console's RAM, which psplink.py's assembly does
+# console's RAM and the link's mark, which psplink.py's assembly does
 PSP_LINKER = {'_gp', '__lib_ent_top', '__lib_ent_bottom', '__lib_stub_top', '__lib_stub_bottom', '__dso_handle',
-              'console_ram', 'console_registers', 'console_queues'}
+              'console_ram', 'console_registers', 'console_queues', 'psp_build_mark'}
 
 
 def rows(path, host):

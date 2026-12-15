@@ -34,6 +34,7 @@
  * (window.cpp), and has no sound yet. the game reaches some memory by constant address: console_ram holds
  * those bytes (engine/psp/psp.h), and the link defines it
  * (engine/tools/ps2link.py) */
+#include <ee_debug.h>
 #include <kernel.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -174,6 +175,21 @@ static void end_run(const char *why)
     }
 }
 
+/* the report on the screen, with the log's last lines (report.c) */
+void ps2_report_show(const char *why, const EE_RegFrame *frame) __attribute__((noreturn));
+
+/* a run that can't go on: its report, then the log's last lines on the
+ * screen, which say why. a console's run from a drive that stood before the
+ * engine opened left the launcher's last picture up, and a frozen run looked
+ * like a hang */
+static void end_shown(const char *why) __attribute__((noreturn));
+
+static void end_shown(const char *why)
+{
+    report_end(why);
+    ps2_report_show(why, NULL);
+}
+
 /* what plays, stopped (window.cpp) */
 void ps2_play_stop(void);
 
@@ -236,7 +252,7 @@ void port_stop(const char *what, const char *name, uint32_t number)
     native_fpu_host();
     fprintf(stderr, "sa1: the game stopped: %s %s 0x%x after %lu vsyncs\n",
             what, name ? name : "", (unsigned)number, native_vsyncs);
-    end_run("the game stopped");
+    end_shown("the game stopped");
 }
 
 /* frame.c's waits call it. native_vsyncs counts the calls, not the PS2's
@@ -427,7 +443,7 @@ static void stand(const char *words) __attribute__((noreturn));
 static void stand(const char *words)
 {
     fprintf(stderr, "sa1: %s\n", words);
-    end_run("the run can't start");
+    end_shown("the run can't start");
 }
 
 /* the adapter finds some of the game's statics by name, in the names the
