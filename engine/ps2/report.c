@@ -23,6 +23,7 @@
 #include <debug.h>
 #include <delaythread.h>
 #include <ee_debug.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <kernel.h>
 #include <stddef.h>
@@ -130,8 +131,17 @@ FILE *ps2_log_open(const char *path, int commits)
     log_path = path;
     log_commits = commits;
     game_thread = GetThreadId();
+    /* an MMCE's run left its card's old log as it was, its own lines on the
+     * screen only: a truncate of a file that lies there can fail where a
+     * new file's open doesn't, so the old one goes first */
     if (!(log = fopen(path, "w"))) {
-        return NULL;
+        int first = errno;
+
+        if (remove(path) != 0 || !(log = fopen(path, "w"))) {
+            fprintf(stderr, "sa1: can't write the log, %s: errno %d, then %d\n", path, first, errno);
+            return NULL;
+        }
+        fprintf(log, "sa1: the log's open as it lay failed, errno %d; it opened once removed\n", first);
     }
     log_buffer_set(log);
     log_fd = fileno(log);
