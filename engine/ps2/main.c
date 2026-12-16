@@ -66,6 +66,9 @@ int native_trace;
 void (*native_pace)(void);
 static unsigned long last_vsync, quit_vsync;
 static int crash_test, catching = 1, watching = 1;
+/* the settings' demo N: the title's first demo is the Nth of the twelve,
+ * from 0, to time or profile a later one without the ones before it */
+static int first_demo = -1;
 /* floattest 1: the EE's own div.s, mul.s and add.s on the edges, a
  * divisor of zero and operands past the largest, their bits in the log, so
  * an emulator's answers and a console's can be held side by side */
@@ -354,6 +357,15 @@ void native_vsync(void)
     if (native_vsyncs % 600 == 0) {
         native_report("at ten seconds");
     }
+    /* the title's first look sets the next demo, past boot's own setting */
+    if (first_demo >= 0) {
+        extern int game_mode, demo_next;
+
+        if (game_mode == 11) {
+            demo_next = first_demo;
+            first_demo = -1;
+        }
+    }
     /* each change of the game's mode or act, with the player's last place,
      * so a run's every demo and load lines up with another host's */
     {
@@ -577,6 +589,10 @@ static int take_target(const char *name, const char *value)
     if (!strcmp(name, "crash")) {
         crash_test = atoi(value);
         crash_at = strchr(value, ' ') ? strtoul(strchr(value, ' ') + 1, NULL, 16) : 0;
+        return 1;
+    }
+    if (!strcmp(name, "demo")) {
+        first_demo = atoi(value);
         return 1;
     }
     if (!strcmp(name, "watch")) {

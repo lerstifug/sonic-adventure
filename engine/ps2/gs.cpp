@@ -594,6 +594,21 @@ constexpr uint32_t CHCR_STR = 0x100;
 /* the buffer the display shows from the next blank after the GS draws it,
  * or -1: flip_at_blank */
 volatile int32_t flip_pending = -1;
+/* a picture's end's waits, for the log's report: the EE's for the last
+ * picture's flip and for VIF1's DMA after it, in us, and the time from a
+ * picture's last stream to the blank that showed it, in the EE's cycles,
+ * which the blank's handler reads as the clock's own count, the clock's
+ * sums being the game thread's */
+uint32_t flip_wait_us, vif_wait_us;
+volatile uint32_t last_sent_cycles, sent_to_flip_cycles, flips_timed;
+
+inline uint32_t cycles()
+{
+    uint32_t count;
+
+    __asm__ volatile("mfc0 %0, $9" : "=r"(count));
+    return count;
+}
 
 uint32_t vif_code(uint32_t command, uint32_t num, uint32_t immediate)
 {
@@ -876,8 +891,12 @@ void send_stream(Held &r, bool last)
                 said = true;
             }
         }
+        uint32_t flipped = sceKernelGetSystemTimeLow();
+
+        flip_wait_us += flipped - began;
+        vif_wait();
+        vif_wait_us += sceKernelGetSystemTimeLow() - flipped;
     }
-    vif_wait();
     /* what was let go goes a picture on, at a picture's last stream: a
      * stream the ring's fill sends early comes before the picture's
      * deferred draws and sorted blends, which may still read a batch let go
@@ -905,6 +924,9 @@ void send_stream(Held &r, bool last)
     *D1_QWC = 0;
     *D1_TADR = physical(words(r));
     *D1_CHCR = 0x105; /* from memory, a chain, no tags to VIF1 */
+    if (last) {
+        last_sent_cycles = cycles();
+    }
     r.writing ^= 1;
     r.out_words = r.stream[r.writing];
     r.at = 0;
@@ -2320,6 +2342,8 @@ int flip_at_blank(int)
     if (flip_pending >= 0 && flip_gs != nullptr && (*GS_CSR & 2) != 0) {
         show_buffer(flip_gs, static_cast<uint32_t>(flip_pending));
         flip_pending = -1;
+        sent_to_flip_cycles += cycles() - last_sent_cycles;
+        flips_timed++;
     }
     /* no ExitHandler, as engine/ps2/profile.c's sample says */
     return 0;
@@ -3681,6 +3705,14 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
                 static_cast<unsigned>(r.draws_joined / r.timed), static_cast<unsigned>(ps2_models_settled));
         r.applies = r.applies_kept = r.draws_joined = 0;
         ps2_models_settled = 0;
+        fprintf(stderr,
+                "sa1: a picture's end waited %u us for the last one's flip and %u for VIF1; the GS's last "
+                "stream showed %u us after it went, over %u flips\n",
+                static_cast<unsigned>(flip_wait_us / r.timed), static_cast<unsigned>(vif_wait_us / r.timed),
+                static_cast<unsigned>(flips_timed ? sent_to_flip_cycles / flips_timed / 295U : 0U),
+                static_cast<unsigned>(flips_timed));
+        flip_wait_us = vif_wait_us = 0;
+        sent_to_flip_cycles = flips_timed = 0;
         ps2_models_short = ps2_models_emptied = 0;
         r.mirrors_short = 0;
         r.taken_back = 0;
