@@ -467,10 +467,12 @@ Dreamcast's 3 MB work area, which the game frees for its player.
 
 1. **No waits on VU1 between draws.** The GS's registers of a draw go in
    VU1's own packet, kicked ahead of its strip, where a DIRECT now waits for
-   VU1; and a run of draws' textures goes ahead of them, in one DIRECT,
-   where one now goes between each. VU1's program and the stream change,
-   so a fault hangs VIF1: the stall report and a screenshot a step check
-   it. The most of the GS's 36 ms.
+   VU1. VU1's program and the stream change, so a fault hangs VIF1: the
+   stall report and a screenshot a step check it. The most of the GS's
+   36 ms. The waits are the registers' alone: the sorted draws' textures
+   sent a run at a time ahead of them, under one wait where each had its
+   own, drew the same and left the waits as they were, 400 a picture in
+   PCSX2, as each draw's new texture binds by a DIRECT of its own anyway.
 2. **The textures' room**, which is the look's to choose: 480i with fields
    (above), a 16-bit Z, or a 16-bit display buffer each give the ring a
    megabyte or more. A ring past a scene's textures sends each once.
