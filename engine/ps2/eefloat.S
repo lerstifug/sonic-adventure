@@ -118,7 +118,7 @@
 	.macro	DIV_FIX	out, raw
 	srl	$14, $13, 23
 	andi	$14, $14, 0xff
-	beqz	$14, \raw		/* by a zero: the EE's answer, as before */
+	beqz	$14, \raw		/* by a zero, which the test before EDGE took */
 	srl	$1, $24, 23
 	andi	$1, $1, 0xff
 	beqz	$1, \out		/* a zero */
@@ -198,9 +198,15 @@
 	.endm
 
 /* an operand of exponent 255, which the SH-4 holds an infinity or a NaN
- * and the EE a number past the largest: the EE's answer stands, as the game
- * ran on before the corrections, so an infinity the game keeps as "none
- * yet" stays the bits it compares against. $24 holds a's word and $13 b's */
+ * and the EE a number past the largest. the answer is PCSX2's, by integers,
+ * so the console and PCSX2 alike give it: IEEE's, of the operands as IEEE
+ * reads them, then a NaN the largest float and an infinity the largest of
+ * its sign. PCSX2's answers play every title demo through as the
+ * Dreamcast does. the EE's own, past the largest, sent Sonic another way at
+ * a landing's division by zero in the first demo's event; the SH-4's
+ * infinities and NaNs sent him off Speed Highway; and the largest float
+ * for an operand past it, short of IEEE, did as well. $24 holds a's word
+ * and $13 b's */
 	.macro	EDGE	out
 	srl	$1, $24, 23
 	andi	$1, $1, 0xff
@@ -213,6 +219,109 @@
 	nop
 	.endm
 
+/* the largest float, a NaN's answer */
+	.macro	LARGEST	out
+	lui	$1, 0x7f7f
+	ori	$1, $1, 0xffff
+	b	\out
+	mtc1	$1, $f10
+	.endm
+
+/* the largest float of the sign in $14's top bit, an infinity's answer */
+	.macro	LARGEST_SIGNED	out
+	lui	$1, 0x7f7f
+	ori	$1, $1, 0xffff
+	or	$14, $14, $1
+	b	\out
+	mtc1	$14, $f10
+	.endm
+
+/* to nan where x is a NaN: its exponent 255 and its mantissa not 0 */
+	.macro	IF_NAN	x, nan
+	sll	$1, \x, 1
+	lui	$14, 0xff00
+	sltu	$1, $14, $1
+	bnez	$1, \nan
+	nop
+	.endm
+
+/* a sum where a or b has exponent 255: a NaN, infinities of two signs a
+ * NaN, else the infinity */
+	.macro	SUM_EDGE	out
+	IF_NAN	$24, 20f
+	IF_NAN	$13, 20f
+	srl	$1, $24, 23
+	andi	$1, $1, 0xff
+	xori	$1, $1, 0xff
+	bnez	$1, 21f			/* a finite: b's infinity */
+	srl	$14, $13, 23
+	andi	$14, $14, 0xff
+	xori	$14, $14, 0xff
+	bnez	$14, 22f		/* b finite: a's infinity */
+	xor	$1, $24, $13
+	bltz	$1, 20f			/* infinities of two signs */
+	nop
+22:	srl	$14, $24, 31
+	b	23f
+	sll	$14, $14, 31
+21:	srl	$14, $13, 31
+	sll	$14, $14, 31
+23:	LARGEST_SIGNED	\out
+20:	LARGEST	\out
+	.endm
+
+/* a product where a or b has exponent 255: a NaN, an infinity by a zero a
+ * NaN, else an infinity of the two signs */
+	.macro	PRODUCT_EDGE	out
+	IF_NAN	$24, 20f
+	IF_NAN	$13, 20f
+	srl	$1, $24, 23
+	andi	$1, $1, 0xff
+	beqz	$1, 20f			/* a zero */
+	srl	$1, $13, 23
+	andi	$1, $1, 0xff
+	beqz	$1, 20f			/* b zero */
+	xor	$14, $24, $13
+	srl	$14, $14, 31
+	sll	$14, $14, 31		/* the sign */
+	LARGEST_SIGNED	\out
+20:	LARGEST	\out
+	.endm
+
+/* a quotient where a or b has exponent 255, b not zero: a NaN, infinity by
+ * infinity a NaN, an infinity over anything an infinity, else a zero, each
+ * of the two signs */
+	.macro	QUOTIENT_EDGE	out
+	IF_NAN	$24, 20f
+	IF_NAN	$13, 20f
+	xor	$14, $24, $13
+	srl	$14, $14, 31
+	sll	$14, $14, 31		/* the sign */
+	srl	$24, $24, 23
+	andi	$24, $24, 0xff		/* a's exponent */
+	srl	$13, $13, 23
+	andi	$13, $13, 0xff		/* b's */
+	and	$1, $24, $13
+	xori	$1, $1, 0xff
+	beqz	$1, 20f			/* infinity by infinity */
+	xori	$1, $24, 0xff
+	bnez	$1, 21f			/* a finite: over an infinity, a zero */
+	nop
+	LARGEST_SIGNED	\out
+21:	b	\out
+	mtc1	$14, $f10
+20:	LARGEST	\out
+	.endm
+
+/* by a zero, or a number too small for the FPU: the largest float of the
+ * two signs, whatever a is, as PCSX2 gives it first */
+	.macro	BY_ZERO	out
+	xor	$14, $24, $13
+	srl	$14, $14, 31
+	sll	$14, $14, 31
+	LARGEST_SIGNED	\out
+	.endm
+
 /* the four for an answer in $fN */
 	.macro	FOUR	n
 	.globl	ee_fadd_\n
@@ -221,11 +330,13 @@ ee_fadd_\n:
 	mfc1	$24, $f10
 	mfc1	$13, $f11
 	add.s	$f10, $f10, $f11
-	EDGE	7f
+	EDGE	6f
 	SUM_FIX	9f
 9:	CLAMP
 7:	jr	$31
 	mov.s	$f\n, $f10
+6:
+	SUM_EDGE	7b
 	.end	ee_fadd_\n
 
 	.globl	ee_fsub_\n
@@ -234,13 +345,17 @@ ee_fsub_\n:
 	mfc1	$24, $f10
 	mfc1	$13, $f11
 	sub.s	$f10, $f10, $f11
-	EDGE	7f
+	EDGE	6f
 	lui	$1, 0x8000
 	xor	$13, $13, $1		/* the addend's sign */
 	SUM_FIX	9f
 9:	CLAMP
 7:	jr	$31
 	mov.s	$f\n, $f10
+6:
+	lui	$1, 0x8000
+	xor	$13, $13, $1		/* the subtrahend's sign */
+	SUM_EDGE	7b
 	.end	ee_fsub_\n
 
 	.globl	ee_fmul_\n
@@ -249,11 +364,13 @@ ee_fmul_\n:
 	mfc1	$24, $f10
 	mfc1	$13, $f11
 	mul.s	$f10, $f10, $f11
-	EDGE	7f
+	EDGE	6f
 	MUL_FIX	9f
 9:	CLAMP
 7:	jr	$31
 	mov.s	$f\n, $f10
+6:
+	PRODUCT_EDGE	7b
 	.end	ee_fmul_\n
 
 	.globl	ee_fdiv_\n
@@ -262,11 +379,18 @@ ee_fdiv_\n:
 	mfc1	$24, $f10
 	mfc1	$13, $f11
 	div.s	$f10, $f10, $f11
-	EDGE	7f
+	srl	$1, $13, 23
+	andi	$1, $1, 0xff
+	beqz	$1, 5f			/* by a zero, first */
+	nop
+	EDGE	6f
 	DIV_FIX	9f, 7f
 9:	CLAMP
 7:	jr	$31
 	mov.s	$f\n, $f10
+6:
+	QUOTIENT_EDGE	7b
+5:	BY_ZERO	7b
 	.end	ee_fdiv_\n
 	.endm
 

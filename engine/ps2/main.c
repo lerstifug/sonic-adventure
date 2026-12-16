@@ -66,6 +66,50 @@ int native_trace;
 void (*native_pace)(void);
 static unsigned long last_vsync, quit_vsync;
 static int crash_test, catching = 1, watching = 1;
+/* floattest 1: the EE's own div.s, mul.s and add.s on the edges, a
+ * divisor of zero and operands past the largest, their bits in the log, so
+ * an emulator's answers and a console's can be held side by side */
+static int float_testing;
+
+static uint32_t float_op(int op, uint32_t a, uint32_t b)
+{
+    uint32_t out;
+
+    switch (op) {
+    case 0:
+        __asm__ volatile("mtc1 %1, $f0\n\tmtc1 %2, $f1\n\tdiv.s $f2, $f0, $f1\n\tmfc1 %0, $f2"
+                         : "=r"(out) : "r"(a), "r"(b) : "$f0", "$f1", "$f2");
+        break;
+    case 1:
+        __asm__ volatile("mtc1 %1, $f0\n\tmtc1 %2, $f1\n\tmul.s $f2, $f0, $f1\n\tmfc1 %0, $f2"
+                         : "=r"(out) : "r"(a), "r"(b) : "$f0", "$f1", "$f2");
+        break;
+    default:
+        __asm__ volatile("mtc1 %1, $f0\n\tmtc1 %2, $f1\n\tadd.s $f2, $f0, $f1\n\tmfc1 %0, $f2"
+                         : "=r"(out) : "r"(a), "r"(b) : "$f0", "$f1", "$f2");
+        break;
+    }
+    return out;
+}
+
+static void float_test(void)
+{
+    static const uint32_t values[] = {0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x00400000,
+                                      0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fffffff,
+                                      0xffffffff, 0x7fbfffff, 0x7f800001};
+    static const char ops[] = "/*+";
+    unsigned n = sizeof values / sizeof *values;
+
+    for (int op = 0; op < 3; op++) {
+        for (unsigned i = 0; i < n; i++) {
+            for (unsigned j = 0; j < n; j++) {
+                fprintf(stderr, "sa1: float %08x %c %08x = %08x\n", (unsigned)values[i], ops[op], (unsigned)values[j],
+                        (unsigned)float_op(op, values[i], values[j]));
+            }
+        }
+    }
+}
+
 /* zero 1: the heap's free memory cleared before the game starts, as an
  * emulator's RAM starts, where the console's holds what ran before: a test
  * of whether play reads memory it never wrote */
@@ -465,6 +509,10 @@ static int take_target(const char *name, const char *value)
         native_pads_replay(value);
         return 1;
     }
+    if (!strcmp(name, "floattest")) {
+        float_testing = atoi(value);
+        return 1;
+    }
     if (!strcmp(name, "zero")) {
         zeroing = atoi(value);
         return 1;
@@ -682,6 +730,9 @@ int main(int argc, char **argv)
     /* the heap's reserve against a request it can't meet (heap.cpp) */
     if (zeroing) {
         zero_free();
+    }
+    if (float_testing) {
+        float_test();
     }
     ps2_heap_reserve();
     fprintf(stderr, "sa1: the game starts\n");
