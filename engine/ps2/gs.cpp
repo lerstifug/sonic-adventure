@@ -480,6 +480,12 @@ struct Held {
      * and the triangles the blends' sort took */
     /* apply's calls, and those the last draw's state served */
     uint32_t applies = 0, applies_kept = 0, draws_joined = 0;
+    /* the waits for VU1 a picture's stream asked of VIF1: before a DIRECT
+     * of registers, and before a texture's texels. each leaves VU1 idle
+     * while VIF1 brings the next batch: 310 a picture in the Mystic Ruins
+     * event on the console. a FLUSHE there, which waits for VU1's program
+     * alone and not PATH1's transfer, drew the same and was no faster */
+    uint32_t flushes = 0, flushes_texels = 0;
     uint32_t cut_vu = 0, cut_ee = 0, blend_triangles = 0, blend_strips = 0, batches_cached = 0, blend_batches = 0;
     /* the triangles the EE's own path took, by where they came from: the
      * walk's cut, its kept strips, the scene's batches in the world, and
@@ -819,6 +825,7 @@ u64 *gif(Held &r, uint32_t qwords)
         if (r.vu_since) {
             put(r, vif_code(VIF_FLUSH, 0, 0));
             r.vu_since = false;
+            r.flushes++;
         }
         /* a DIRECT's qwords start at a qword's start */
         while (r.at % 4 != 3) {
@@ -849,6 +856,7 @@ void send_texels(Held &r, const void *texels, uint32_t qwords)
         if (r.vu_since) {
             put(r, vif_code(VIF_FLUSH, 0, 0));
             r.vu_since = false;
+            r.flushes_texels++;
         }
         while (r.at % 4 != 3) {
             put(r, 0);
@@ -3742,11 +3750,14 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
         ps2_models_settled = 0;
         fprintf(stderr,
                 "sa1: a picture's end waited %u us for the last one's flip and %u for VIF1; the GS's last "
-                "stream showed %u us after it went, over %u flips\n",
+                "stream showed %u us after it went, over %u flips; VIF1 waited on VU1 %u times a picture before "
+                "registers and %u before texels\n",
                 static_cast<unsigned>(flip_wait_us / r.timed), static_cast<unsigned>(vif_wait_us / r.timed),
                 static_cast<unsigned>(flips_timed ? sent_to_flip_cycles / flips_timed / 295U : 0U),
-                static_cast<unsigned>(flips_timed));
+                static_cast<unsigned>(flips_timed), static_cast<unsigned>(r.flushes / r.timed),
+                static_cast<unsigned>(r.flushes_texels / r.timed));
         flip_wait_us = vif_wait_us = 0;
+        r.flushes = r.flushes_texels = 0;
         sent_to_flip_cycles = flips_timed = 0;
         ps2_models_short = ps2_models_emptied = 0;
         r.mirrors_short = 0;
