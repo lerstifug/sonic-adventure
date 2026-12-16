@@ -5,7 +5,15 @@
  * the picture's. the file streams to the IPU a block of BLOCK bytes at a
  * time by DMA, from two buffers in turn: one fills while the other goes.
  * the decoder takes the scratchpad's first 15 KB and the IPU's DMA while it
- * decodes, which nothing else of the engine's touches (engine/sa1/movie.c) */
+ * decodes, which nothing else of the engine's touches (engine/sa1/movie.c).
+ *
+ * the decoder's memory, the pictures' area, the stream's buffers and
+ * libmpeg's own, comes from the 3 MB the Dreamcast's player decodes in
+ * (modules/movie/movie.c's WORK, at 0x8c900000), where the stages' programs
+ * load: the game loads them again after a movie, so nothing there lives
+ * through one. the heap lends it to the decoder's calls (heap.cpp), as a
+ * heap broken up by a long run of the title's demos had no block for
+ * libmpeg's 654 KB */
 #include <dma.h>
 #include <kernel.h>
 #include <libmpeg.h>
@@ -15,6 +23,15 @@
 #include <string.h>
 
 #define BLOCK (64 * 1024)
+/* the Dreamcast's work area for its movie player, at the start of the
+ * console's RAM the port holds (engine/psp/psp.h) */
+#define WORK_SIZE 0x300000
+
+extern char console_ram[];
+void ps2_heap_lend(void *area, size_t bytes);
+void ps2_heap_lending(int on);
+size_t ps2_heap_lend_end(void);
+void ps2_mpeg_close(void);
 
 static FILE *video;
 static uint8_t *buffers[2];
@@ -91,10 +108,12 @@ int ps2_mpeg_open(const char *path, double *rate)
     }
     *rate = rates[head[7] & 15];
     fseek(video, 0, SEEK_SET);
+    ps2_heap_lend(console_ram, WORK_SIZE);
+    ps2_heap_lending(1);
     for (int i = 0; i < 2; i++) {
         if (!buffers[i] && !(buffers[i] = memalign(64, BLOCK))) {
-            fclose(video);
-            video = NULL;
+            ps2_heap_lending(0);
+            ps2_mpeg_close();
             return 0;
         }
     }
@@ -102,6 +121,7 @@ int ps2_mpeg_open(const char *path, double *rate)
     sequence = NULL;
     dma_channel_initialize(DMA_CHANNEL_toIPU, NULL, 0);
     MPEG_Initialize(send_block, NULL, sequence_start, NULL, &picture_time);
+    ps2_heap_lending(0);
     return 1;
 }
 
@@ -111,7 +131,15 @@ const void *ps2_mpeg_next(int *width, int *height)
 {
     s64 time;
 
-    if (!video || !MPEG_Picture(picture, &time) || !sequence) {
+    int got;
+
+    if (!video) {
+        return NULL;
+    }
+    ps2_heap_lending(1);
+    got = MPEG_Picture(picture, &time);
+    ps2_heap_lending(0);
+    if (!got || !sequence) {
         return NULL;
     }
     *width = sequence->m_Width;
@@ -155,4 +183,5 @@ void ps2_mpeg_close(void)
         free(buffers[i]);
         buffers[i] = NULL;
     }
+    fprintf(stderr, "sa1: the movie's decoder used %u KB of the work area\n", (unsigned)(ps2_heap_lend_end() >> 10));
 }

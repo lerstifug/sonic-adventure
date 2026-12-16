@@ -227,6 +227,78 @@ bool give_back(size_t asked)
 
 } // namespace
 
+/* an area the heap is lent for a while, as the movie's decoder borrows
+ * the Dreamcast's own work area for its player (engine/ps2/mpeg.c): while
+ * lending is on, the game thread's requests come from it, first fit, where
+ * it has room, and a block of it goes back to it wherever it's freed. the
+ * heap's own blocks stay as they are, so a heap broken up by a long run
+ * still plays a movie */
+namespace {
+
+constexpr int PIECES = 48;
+struct Piece {
+    char *at;
+    size_t size;
+};
+char *lent;
+size_t lent_bytes, lent_most;
+int lending;
+Piece pieces[PIECES];
+int piece_count;
+
+bool in_lent(const void *p)
+{
+    return lent != nullptr && p >= lent && p < lent + lent_bytes;
+}
+
+/* a block of n bytes at a multiple of align from the lent area, the pieces
+ * in their order of address, or null where there's no gap for it */
+void *lent_take(size_t align, size_t n)
+{
+    if (!lending || lent == nullptr || piece_count == PIECES || GetThreadId() != game_thread) {
+        return nullptr;
+    }
+    align = align < 16 ? 16 : align;
+    n = n == 0 ? 1 : n;
+    char *from = lent;
+    for (int i = 0; i <= piece_count; i++) {
+        char *at = reinterpret_cast<char *>((reinterpret_cast<uintptr_t>(from) + align - 1) & ~(align - 1));
+        char *until = i < piece_count ? pieces[i].at : lent + lent_bytes;
+
+        if (at <= until && static_cast<size_t>(until - at) >= n) {
+            std::copy_backward(pieces + i, pieces + piece_count, pieces + piece_count + 1);
+            pieces[i] = {at, n};
+            piece_count++;
+            lent_most = std::max(lent_most, static_cast<size_t>(at + n - lent));
+            return at;
+        }
+        if (i < piece_count) {
+            from = pieces[i].at + pieces[i].size;
+        }
+    }
+    return nullptr;
+}
+
+/* the size of the lent block at p, which goes back to the area where
+ * keep is 0 */
+size_t lent_size(void *p, int keep)
+{
+    for (int i = 0; i < piece_count; i++) {
+        if (pieces[i].at == p) {
+            size_t size = pieces[i].size;
+
+            if (!keep) {
+                std::copy(pieces + i + 1, pieces + piece_count, pieces + i);
+                piece_count--;
+            }
+            return size;
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
 extern "C" {
 
 /* the heap's room: its free blocks, and what sbrk can take yet, up to the
@@ -265,9 +337,44 @@ int ps2_heap_look(uint32_t room)
     return was;
 }
 
+/* the area at area, of bytes, lent to the heap until ps2_heap_lend_end */
+void ps2_heap_lend(void *area, size_t bytes)
+{
+    lent = static_cast<char *>(area);
+    lent_bytes = bytes;
+    lent_most = 0;
+    piece_count = 0;
+    lending = 0;
+}
+
+/* whether the game thread's requests take from the lent area */
+void ps2_heap_lending(int on)
+{
+    lending = on;
+}
+
+/* the lent area given back, and the most of it that was used, in bytes. a
+ * block still out of it is told, which nothing may use from here on */
+size_t ps2_heap_lend_end(void)
+{
+    if (piece_count != 0) {
+        fprintf(stderr, "sa1: %d blocks of the lent area were still out at its end\n", piece_count);
+    }
+    lent = nullptr;
+    lent_bytes = 0;
+    piece_count = 0;
+    lending = 0;
+    return lent_most;
+}
+
 void *__wrap_malloc(size_t n)
 {
-    void *p = __real_malloc(n);
+    void *p = lent_take(16, n);
+
+    if (p != nullptr) {
+        return p;
+    }
+    p = __real_malloc(n);
 
     if (p == nullptr && shed(n)) {
         p = __real_malloc(n);
@@ -284,13 +391,23 @@ void *__wrap_malloc(size_t n)
 
 void __wrap_free(void *p)
 {
+    if (in_lent(p)) {
+        lent_size(p, 0);
+        return;
+    }
     big_forget(p);
     __real_free(p);
 }
 
 void *__wrap_calloc(size_t n, size_t size)
 {
-    void *p = __real_calloc(n, size);
+    void *p = lent_take(16, n * size);
+
+    if (p != nullptr) {
+        std::fill_n(static_cast<char *>(p), n * size, 0);
+        return p;
+    }
+    p = __real_calloc(n, size);
 
     if (p == nullptr && shed(n * size)) {
         p = __real_calloc(n, size);
@@ -307,6 +424,19 @@ void *__wrap_calloc(size_t n, size_t size)
 
 void *__wrap_realloc(void *old, size_t n)
 {
+    /* a lent block moves to a new one, of the area where it has room */
+    if (in_lent(old)) {
+        size_t had = lent_size(old, 1);
+        void *p = n != 0 ? __wrap_malloc(n) : nullptr;
+
+        if (p != nullptr || n == 0) {
+            if (p != nullptr) {
+                std::copy_n(static_cast<char *>(old), std::min(had, n), static_cast<char *>(p));
+            }
+            lent_size(old, 0);
+        }
+        return p;
+    }
     big_forget(old);
     void *p = __real_realloc(old, n);
 
@@ -330,7 +460,12 @@ void *__wrap_realloc(void *old, size_t n)
 
 void *__wrap_memalign(size_t align, size_t n)
 {
-    void *p = __real_memalign(align, n);
+    void *p = lent_take(align, n);
+
+    if (p != nullptr) {
+        return p;
+    }
+    p = __real_memalign(align, n);
 
     if (p == nullptr && shed(n)) {
         p = __real_memalign(align, n);

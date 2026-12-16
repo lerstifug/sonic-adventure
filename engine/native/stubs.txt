@@ -174,6 +174,9 @@ ps2_textures_list                    engine       ps2      the open texture file
 ps2_heap_callers                     engine       ps2      the heap's big blocks by who asked, for the log at the title (engine/ps2/heap.cpp)
 ps2_textures_held                    engine       ps2      the textures the GS holds, for the log at the title (engine/ps2/gs.cpp)
 ps2_heap_reserve                     engine       ps2      the heap's reserve against a request it can't meet, taken at the start (engine/ps2/heap.cpp)
+ps2_heap_lend                        engine       ps2      an area lent to the heap, the movie decoder's from the Dreamcast's work area (engine/ps2/heap.cpp)
+ps2_heap_lending                     engine       ps2      whether the game thread's requests take from the lent area (engine/ps2/heap.cpp)
+ps2_heap_lend_end                    engine       ps2      the lent area given back, with the most of it used (engine/ps2/heap.cpp)
 ps2_usb_open                         engine       ps2      the drives' drivers, USB, MX4SIO and MMCE, for a program started from one (engine/ps2/usb.cpp)
 ps2_play_stop                        engine       ps2      the sound and the pads stopped, as OPL's in-game reset leaves for the browser (engine/ps2/window.cpp)
 ps2_vu_batch_later                   engine       ps2      a cached batch that blends, which waits for the picture's sort of the blends
