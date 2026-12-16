@@ -393,3 +393,88 @@ The objects passed their halving; Sky Deck's floor is now the most of it.
 - **The look.** The cut's colors are their corners' mix, where the walk's
   cut on the EE lights each new corner. A highlight or a fog step may show
   at a cut's edge.
+
+## The console
+
+The plan above was measured in PCSX2, whose EE misses no cache and whose GS
+draws at once. On a console, over Ethernet (`ps2client`, every file from
+the host), the same normal build is two to three times slower, and the
+title's demos show where. The settings' `demo N` starts the title's demos
+at the Nth, from 0, so one demo is timed alone, and the raster's report
+gives a picture's end's waits.
+
+### Where the time goes
+
+The Mystic Ruins event (`demo 2`) at 480p, a picture's average:
+
+| | |
+|---|---|
+| The picture | 45 ms |
+| The EE making it | 28.5 ms |
+| Its end's wait for VIF1 | 7.6 ms |
+| Textures sent | 139, 1,466 KB |
+| VIF1's waits on VU1 | 310 |
+| Triangles | 11,700 |
+
+- **The GS's side is the slower.** A picture's stream goes at its end, and
+  the next waits for it: VIF1, VU1 and the GS take about 36 ms over the
+  EE's 28.5. In the sampling profile `vif_wait` is 18% of the EE, the most.
+- **VIF1 waits on VU1 310 times a picture**, at each DIRECT after VU1's
+  work: the GS's registers between draws, and textures' texels. Each leaves
+  VU1 idle while VIF1 brings the next batch. A FLUSHE there in place of
+  FLUSH drew the same and was no faster: the waits are the cost.
+- **The textures don't stay.** 480p takes 3.7 MB of the GS's 4 MB for two
+  32-bit buffers and a 24-bit Z, so the texture ring has about 300 KB and
+  wraps five times a picture: each texture a picture binds is sent again,
+  at about 180 MB/s, some 8 ms of the GS's side.
+- **The EE's side is spread.** The model path (`sa1_record_model` and what
+  it inlines, 12%) has no hot spot over its 13 KB: its time is the
+  console's misses of the cache, over many records.
+- **The sound** takes about 5% of the EE's samples; its log's render time,
+  13.5% of the run, counts its waits on the IOP too.
+
+480i with fields, against 480p, in the same event:
+
+| | 480p | 480i, fields |
+|---|---|---|
+| Textures sent | 160, 1,508 KB | 58, 645 KB |
+| VIF1's wait at the end | 9.2 ms | 4.4 ms |
+| The EE making it | 30.5 ms | 27.6 ms |
+| The picture | 44.6 ms | 40.4 ms |
+
+Fields halve the textures sent and the GS's wait, but the picture is still
+past 33 ms: the GS's side needs its waits on VU1 gone as well.
+
+### The movies
+
+A movie's picture took 61 ms of the console's EE, against its 33: 44
+decoding and 17 making its texture. Now about 10:
+
+- **The stream reads ahead** on a thread of its own, into a ring of six
+  64 KB blocks. Each read had waited inside the decode, 37 ms of the 44
+  over the network. The decode now takes 8 to 11 ms, and waits only where
+  the reads fall behind, as the network's can.
+- **A picture goes to the GS as the IPU gives it**, a transfer a 16 by 16
+  block, from two areas the decoder takes in turn. The EE no longer copies
+  573 KB into rows a picture, nor reads every texel for its alphas.
+- **A movie's load waits on no draw**, and the trace leaves out its two
+  lines a picture, which took 10 ms each to a log over the network.
+
+The texture takes 0.1 ms a picture. The decoder takes 2,158 KB of the
+Dreamcast's 3 MB work area, which the game frees for its player.
+
+### What's next, by what it saves
+
+1. **No waits on VU1 between draws.** The GS's registers of a draw go in
+   VU1's own packet, kicked ahead of its strip, where a DIRECT now waits for
+   VU1; and a run of draws' textures goes ahead of them, in one DIRECT,
+   where one now goes between each. VU1's program and the stream change,
+   so a fault hangs VIF1: the stall report and a screenshot a step check
+   it. The most of the GS's 36 ms.
+2. **The textures' room**, which is the look's to choose: 480i with fields
+   (above), a 16-bit Z, or a 16-bit display buffer each give the ring a
+   megabyte or more. A ring past a scene's textures sends each once.
+3. **The EE's side.** The title's demos need the exact floats' bits or a
+   baked demo: the exact floats take 42% of the EE, and a demo baked for
+   the normal build's floats would keep the speed. Past that, the model
+   path's records, laid for the cache, and the sound's 5%.
