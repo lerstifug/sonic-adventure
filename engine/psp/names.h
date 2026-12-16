@@ -15,6 +15,9 @@ struct names_head {
     uint32_t magic, count, text_bytes;
     /* console_ram's address, by which a reader finds the base */
     uint32_t console;
+    /* the link's mark, psp_build_mark's (below), in names.bin; 0 in a
+     * program's table */
+    uint32_t mark;
 };
 
 struct names_row {
@@ -23,10 +26,19 @@ struct names_row {
 
 /* a file of programs/: its head, image_bytes of its image, which load at
  * origin, bss_bytes of zeros after them, then its table of names. the link
- * placed the image for a program loaded at base */
+ * placed the image for a program loaded at base, and for the program of
+ * mark's link alone */
 struct program_head {
-    uint32_t magic, base, origin, image_bytes, bss_bytes;
+    uint32_t magic, base, origin, image_bytes, bss_bytes, mark;
 };
+
+/* the link's mark, which names.bin and each program's file hold too: a
+ * program's image calls and writes the program's addresses as one link gave
+ * them, and the program of another link holds other things there. a drive
+ * that took a new SONICADV.ELF beside an old SA1PROG.PAK or names.bin ran
+ * until a stage's program wrote over the program's code. psplink.py makes
+ * it of the link's layout, never 0 */
+extern const uint32_t psp_build_mark;
 
 /* the program's base, or 0 before native_read_symbols has read names.bin */
 uint32_t psp_base(void);

@@ -20,7 +20,9 @@
 #include "draw/draw.h"
 #include "draw/model.h"
 #include "draw/tree.h"
+#if REGION <= REGION_JAPAN
 #include "effect/dust.h"
+#endif
 #include "object/common.h"
 #include "object/placement.h"
 #include "player/player.h"
@@ -129,6 +131,37 @@ struct animal_vars {
  * thrown instead. animal_draw_barrier and animal_destroy read its
  * ANIMAL_BARRIER and ANIMAL_OWN_SPEC bits as flags */
 #define COUNT(work) FLAGS(work)
+#ifdef NONMATCHING
+
+/* the found store, the port's own: what a stage's animal_update keeps of
+ * each animal on a frame's first step, for the second picture's pass. the
+ * store lies outside the animals' records, which the heap holds as
+ * shipped, and in the image's last data, which the image holds as zeros,
+ * so it moves none of the image's other data. it holds FOUND_ANIMALS
+ * animals a frame, and an animal that finds no room draws its turn and
+ * barrier as the frame left them */
+#define FOUND_ANIMALS 64
+struct found_animal {
+    const struct task *task;
+    /* barrier_scale as the step left it, which that step's draw shows */
+    NJS_VECTOR shown_scale;
+    /* work's ang.y and orbit as animal_move found them, their low 16 bits,
+     * all the halfway turn reads of them */
+    Sint16 ang;
+    Sint16 orbit;
+    Bool squashed; /* TRUE where animal_collide's squash changed the scale */
+};
+static struct found_animal
+    found_animals[FOUND_ANIMALS] LINKED_LAST_DATA(found_animals);
+/* the frame the store holds, as play_time gave it, and the animals it
+ * holds */
+static int found_animals_frame LINKED_LAST_DATA(found_animals_frame);
+static int found_animals_held LINKED_LAST_DATA(found_animals_held);
+/* the slot of the animal the pass draws, which animal_draw_barrier reads,
+ * and null outside animal_draw_halfway's draw */
+static const struct found_animal *
+    animal_drawing LINKED_LAST_DATA(animal_drawing);
+#endif
 
 #define SE_APPEAR 24
 #define SE_FREED 28
@@ -196,6 +229,11 @@ struct animal_vars {
  * with STRIDE_SQUARED, which is 0.81F, one float above 0.9F * 0.9F */
 #define STRIDE_SPEED 0.9F
 #define STRIDE_SQUARED 0.81F
+#ifdef NONMATCHING
+/* a move longer than HALFWAY_MOST over a frame is a jump, which the second
+ * picture's pass draws where the frame left the animal */
+#define HALFWAY_MOST 8.0F
+#endif
 /* a held animal turns by up to HELD_TURN a step for HELD_STEPS steps */
 #define HELD_TURN NJM_DEG_ANG(11.25)
 #define HELD_STEPS 30
@@ -205,7 +243,17 @@ struct animal_vars {
 static void animal_start(struct task *task, enum animal_kind kind);
 static void animal_step(struct task *task);
 static void animal_garden_step(struct task *task);
+#if REGION <= REGION_JAPAN
 static void animal_draw_none(struct task *task);
+#else
+static void animal_task_draw(struct task *task);
+#endif
+#ifdef NONMATCHING
+static struct found_animal *animal_claim(const struct task *task);
+static const struct found_animal *animal_found(const struct task *task);
+static void animal_draw_halfway(const struct task *task, struct animal *animal,
+                                struct task_work *work);
+#endif
 static void animal_destroy(struct task *task);
 static Bool animal_init(struct animal *animal, struct task_work *work,
                         enum animal_kind kind);
@@ -429,7 +477,11 @@ static void animal_start(struct task *task, enum animal_kind kind)
     }
     /* MODE_FOLLOW in a stage, and GARDEN_LOOSE in a garden */
     work->mode = 0;
+#if REGION <= REGION_JAPAN
     task->draw = animal_draw_none;
+#else
+    task->draw = animal_task_draw;
+#endif
     task->destructor = animal_destroy;
     work->collision->flags &= ~COLLISION_TARGET;
 }
@@ -472,6 +524,7 @@ static void animal_garden_step(struct task *task)
     animal_draw(animal, work);
 }
 
+#if REGION <= REGION_JAPAN
 /* the task's draw, which draws nothing: animal_step and animal_garden_step
  * draw the animal themselves */
 static void animal_draw_none(struct task *task)
@@ -481,11 +534,119 @@ static void animal_draw_none(struct task *task)
      * picture calls a task's draw but not its step, so this side draws the
      * animal there */
     if (frame_redrawing) {
-        animal_draw(VARS(task->work)->animal, task->work);
+        animal_draw_halfway(task, VARS(task->work)->animal, task->work);
     }
 #endif
 }
+#else
+/* the task's draw, which task_draw_all runs while the game is paused:
+ * animal_step and animal_garden_step draw the animal themselves */
+static void animal_task_draw(struct task *task)
+{
+    struct task_work *work;
+    struct animal *animal;
 
+#ifdef NONMATCHING
+    /* a split frame is a frame of play shown as two pictures. the second
+     * picture calls a task's draw but not its step, so this side draws the
+     * animal there */
+    if (frame_redrawing) {
+        animal_draw_halfway(task, VARS(task->work)->animal, task->work);
+        return;
+    }
+#endif
+    work = task->work;
+    animal = VARS(work)->animal;
+    animal_draw(animal, work);
+}
+#endif
+
+#ifdef NONMATCHING
+/* room in the found store for task's animal, which animal_update claims on
+ * a frame's first step ahead of its move, at either rate. the store starts
+ * over at a frame's first claim. where no room is left it returns NULL, and
+ * voids any slot task holds still, so that the pass draws the animal's turn
+ * and barrier as the frame left them */
+static struct found_animal *animal_claim(const struct task *task)
+{
+    int i;
+
+    if (found_animals_frame != play_time) {
+        found_animals_frame = play_time;
+        found_animals_held = 0;
+    }
+    if (found_animals_held < FOUND_ANIMALS) {
+        found_animals[found_animals_held].task = task;
+        return &found_animals[found_animals_held++];
+    }
+    for (i = 0; i < FOUND_ANIMALS; i++) {
+        if (found_animals[i].task == task) {
+            found_animals[i].task = NULL;
+        }
+    }
+    return NULL;
+}
+
+/* task's slot in the found store this frame, or NULL. the pass calls
+ * task's draw only where its step drew on the frame's first step, and that
+ * step's animal_update claimed the slot, so a slot found is the frame's
+ * own */
+static const struct found_animal *animal_found(const struct task *task)
+{
+    int i;
+
+    if (found_animals_frame != play_time) {
+        return NULL;
+    }
+    for (i = found_animals_held; i-- > 0;) {
+        if (found_animals[i].task == task) {
+            return &found_animals[i];
+        }
+    }
+    return NULL;
+}
+
+/* draw the animal for the second picture's pass, which shows a vsync after
+ * the first. animal_move moves and turns it on a frame's first step alone,
+ * ahead of that step's draw: the first picture showed the move, and the
+ * next first picture shows the next. so the pass draws it half a move on:
+ * its place by half of pos less last_pos, which animal_move set from pos
+ * ahead of the move, and its heading and orbit by half their turns from
+ * what the found store kept, each a 16-bit difference. it draws a move past
+ * HALFWAY_MOST where the frame left the animal, and the heading and orbit
+ * of an animal the store holds no slot for as the frame left them. the
+ * place, the heading and the orbit go back after the draw. a garden's
+ * animal moves on every step, and no animal_move sets its last_pos, which
+ * stays where it started. the pass draws it where the frame left it */
+static void animal_draw_halfway(const struct task *task, struct animal *animal,
+                                struct task_work *work)
+{
+    const struct found_animal *found = animal_found(task);
+    NJS_POINT3 pos = work->pos;
+    Angle ang = work->ang.y;
+    Angle orbit = animal->orbit;
+    NJS_VECTOR move;
+
+    VECTOR_DIFF(&move, &pos, &animal->last_pos);
+    if (task->step != animal_garden_step &&
+        VECTOR_SQUARED(&move) <= HALFWAY_MOST * HALFWAY_MOST) {
+        work->pos.x += move.x * 0.5F;
+        work->pos.y += move.y * 0.5F;
+        work->pos.z += move.z * 0.5F;
+    }
+    if (found != NULL) {
+        work->ang.y += (Sint16)(ang - found->ang) / 2;
+        animal->orbit += (Sint16)(orbit - found->orbit) / 2;
+    }
+    animal_drawing = found;
+    animal_draw(animal, work);
+    animal_drawing = NULL;
+    work->pos = pos;
+    work->ang.y = ang;
+    animal->orbit = orbit;
+}
+
+#endif
 static void animal_destroy(struct task *task)
 {
     struct task_work *work;
@@ -638,7 +799,35 @@ static void animal_update(struct animal *animal, struct task_work *work,
     animal_take_hit(animal, work, task);
     animal_barrier_step(animal, work);
     if (frame_step == 0) {
+#ifdef NONMATCHING
+        /* animal_collide squashes the barrier on a frame's first step alone,
+         * past that step's wobble and ahead of its draw. the wobble eases
+         * the squash on every step. a split frame is a frame of play shown
+         * as two pictures, and its second follows the frame's last step. it
+         * would show the squash eased by a step, a scale the shipped game
+         * never draws, and the next first picture would show it squashed
+         * again: a barrier that rests on a floor or a wall would change
+         * shape in every picture. so this keeps the scale the first picture
+         * draws, and whether the squash changed it, in the found store for
+         * animal_draw_barrier, with the heading and the orbit animal_move
+         * finds for animal_draw_halfway */
+        struct found_animal *found = animal_claim(task);
+        NJS_VECTOR wobbled = animal->barrier_scale;
+
+        if (found != NULL) {
+            found->ang = work->ang.y;
+            found->orbit = animal->orbit;
+        }
         animal_move(animal, work);
+        if (found != NULL) {
+            found->squashed = animal->barrier_scale.x != wobbled.x ||
+                              animal->barrier_scale.y != wobbled.y ||
+                              animal->barrier_scale.z != wobbled.z;
+            found->shown_scale = animal->barrier_scale;
+        }
+#else
+        animal_move(animal, work);
+#endif
     }
     collision_register(work);
 }
@@ -858,15 +1047,46 @@ static void animal_walk(struct animal *animal, struct task_work *work)
         animal->radius = 0.0F;
     }
     VECTOR_DIFF(&to, &animal->target, &work->pos);
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+    {
+        /* one FSCA gives the cosine and the sine that njCos and njSin each
+         * run one for, with their bits */
+        shz_sincos_t orbit = zam_fsca(animal->orbit);
+
+        to.x += animal->radius * orbit.cos;
+        to.z += animal->radius * orbit.sin;
+    }
+#else
     to.x += animal->radius * njCos(animal->orbit);
     to.z += animal->radius * njSin(animal->orbit);
+#endif
+#else
+    to.x += animal->radius * njCos(animal->orbit);
+    to.z += animal->radius * njSin(animal->orbit);
+#endif
     animal->orbit +=
         (int)(((animal->seed & 5) + animal->spec->turn) * ANGLE_PER_DEGREE);
     if (VECTOR_SQUARED(&to) > 25.0F) {
         ang = (int)(atan2f(to.z, to.x) * ANGLE_PER_RADIAN) +
               (njSin(animal->orbit) * 8192.0F);
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+        {
+            /* one FSCA for both, as at the orbit above */
+            shz_sincos_t heading = zam_fsca(ang);
+
+            animal->speed.x = heading.cos * 0.25F;
+            animal->speed.z = heading.sin * 0.25F;
+        }
+#else
         animal->speed.x = njCos(ang) * 0.25F;
         animal->speed.z = njSin(ang) * 0.25F;
+#endif
+#else
+        animal->speed.x = njCos(ang) * 0.25F;
+        animal->speed.z = njSin(ang) * 0.25F;
+#endif
     }
     animal->accel.y += GRAVITY;
 }
@@ -895,8 +1115,23 @@ static Bool animal_fly_in_barrier(struct animal *animal, struct task_work *work,
     animal->orbit += step;
     VECTOR_COPY(point, &animal->target);
     animal->radius = CIRCLE_RADIUS + (njCos(animal->orbit >> 2) * RADIUS_SWING);
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+    {
+        /* one FSCA for both, as in animal_walk */
+        shz_sincos_t orbit = zam_fsca(animal->orbit);
+
+        point->x += animal->radius * orbit.cos;
+        point->z += animal->radius * orbit.sin;
+    }
+#else
     point->x += animal->radius * njCos(animal->orbit);
     point->z += animal->radius * njSin(animal->orbit);
+#endif
+#else
+    point->x += animal->radius * njCos(animal->orbit);
+    point->z += animal->radius * njSin(animal->orbit);
+#endif
     return FALSE;
 }
 
@@ -1017,6 +1252,9 @@ static void animal_fly(struct animal *animal, struct task_work *work)
     NJS_POINT3 point;
     NJS_VECTOR pull;
     int step;
+#if REGION > REGION_JAPAN
+    Float x;
+#endif
 
     if (FLAGS(work) & ANIMAL_BARRIER) {
         step = ((animal->seed & 3) + 1) * ANGLE_PER_DEGREE;
@@ -1032,14 +1270,30 @@ static void animal_fly(struct animal *animal, struct task_work *work)
     animal->orbit += step;
     VECTOR_COPY(&point, &animal->target);
     animal->radius = FLY_RADIUS + (njCos(animal->orbit >> 2) * RADIUS_SWING);
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+    {
+        /* one FSCA for both, as in animal_walk */
+        shz_sincos_t orbit = zam_fsca(animal->orbit);
+
+        point.x += animal->radius * orbit.cos;
+        point.z += animal->radius * orbit.sin;
+    }
+#else
     point.x += animal->radius * njCos(animal->orbit);
     point.z += animal->radius * njSin(animal->orbit);
+#endif
+#else
+    point.x += animal->radius * njCos(animal->orbit);
+    point.z += animal->radius * njSin(animal->orbit);
+#endif
     point.y += FLY_HEIGHT + (njSin(animal->orbit * 2) * FLY_BOB);
     if (!(FLAGS(work) & ANIMAL_BARRIER)) {
         if (FLAGS(work) & ANIMAL_FLEES) {
             animal->target.y += FLEE_RISE;
         }
     }
+#if REGION <= REGION_JAPAN
     if (animal->kind == ANIMAL_TUBA && !(FLAGS(work) & ANIMAL_BARRIER)) {
         VECTOR_DIFF(&pull, &point, &work->pos);
         VECTOR_SCALE(&pull, &pull, SWALLOW_PULL);
@@ -1049,6 +1303,24 @@ static void animal_fly(struct animal *animal, struct task_work *work)
         VECTOR_SCALE(&pull, &pull, PULL);
         VECTOR_ADD(&animal->accel, &pull);
     }
+#else
+    /* the point's x is read once, ahead of the test, for both arms (US
+     * 0x8c016bb0) */
+    x = point.x;
+    if (animal->kind == ANIMAL_TUBA && !(FLAGS(work) & ANIMAL_BARRIER)) {
+        pull.x = x - work->pos.x;
+        pull.y = point.y - work->pos.y;
+        pull.z = point.z - work->pos.z;
+        VECTOR_SCALE(&pull, &pull, SWALLOW_PULL);
+        VECTOR_ADD(&animal->accel, &pull);
+    } else {
+        pull.x = x - work->pos.x;
+        pull.y = point.y - work->pos.y;
+        pull.z = point.z - work->pos.z;
+        VECTOR_SCALE(&pull, &pull, PULL);
+        VECTOR_ADD(&animal->accel, &pull);
+    }
+#endif
 }
 
 /* push the animal off the walls of the world objects within COLLIDE_RANGE,
@@ -1383,14 +1655,34 @@ static void animal_draw_barrier(struct animal *animal, struct task_work *work,
         njSetTexture(&al_barria_texlist);
         njPushMatrix(NULL);
         njTranslate(NULL, work->pos.x, work->pos.y + 1.2F, work->pos.z);
+#ifdef NONMATCHING
+        /* the second picture's pass draws the scale the first picture drew
+         * where animal_collide squashed the barrier in this frame, as
+         * animal_update says, from the slot animal_draw_halfway draws by. a
+         * barrier nothing pressed, or one with no slot, draws the scale the
+         * frame's last wobble left */
+        {
+            const NJS_VECTOR *scale =
+                animal_drawing != NULL && animal_drawing->squashed
+                    ? &animal_drawing->shown_scale
+                    : &animal->barrier_scale;
+
+            njScale(NULL, scale->x, scale->y, scale->z);
+        }
+#else
         njScale(NULL, animal->barrier_scale.x, animal->barrier_scale.y,
                 animal->barrier_scale.z);
+#endif
         njRotateXYZ(NULL, animal->orbit, animal->orbit + ang, ang);
         draw_tree(&al_barria_object);
         njPopMatrix(1);
     }
 }
 
+#if REGION > REGION_JAPAN
+/* work out where the animal's feet kick dust up and which way it flies.
+ * nothing makes the dust: US 1.005 leaves the call to dust_create out */
+#endif
 static void animal_kick_dust(struct animal *animal, struct task_work *work)
 {
     NJS_POINT3 pos;
@@ -1402,7 +1694,9 @@ static void animal_kick_dust(struct animal *animal, struct task_work *work)
     speed.x = -(animal->speed.z * 0.8F);
     speed.z = -(animal->speed.x * 0.8F);
     speed.y = 0.0001F;
+#if REGION <= REGION_JAPAN
     dust_create(&pos, &speed, 0.005F);
+#endif
 }
 
 /* pull each axis of the barrier's scale toward the mean of the other two,

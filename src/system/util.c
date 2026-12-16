@@ -1,11 +1,22 @@
+#if REGION == REGION_EUROPE
+/* bitmap.h's text windows */
+#include <ninja.h>
+#include <sg_xpt.h>
+#include <shinobi.h>
+#else
 /* util.h's helpers, and bitmap.h's text windows */
 #include <mathf.h>
 #include <ninja.h>
 #include <sg_xpt.h>
 #include <shinobi.h>
+#endif
 #include <stdarg.h>
 #include <string.h>
 
+#if REGION == REGION_EUROPE
+#include "hud/hud.h"
+#include "main.h"
+#else
 #include "camera/camera.h"
 #include "collision/polygon.h"
 #include "collision/world.h"
@@ -14,7 +25,12 @@
 #include "main.h"
 #include "player/player.h"
 #include "stage/stage.h"
+#endif
 #include "system/bitmap.h"
+#if REGION > REGION_JAPAN
+#include "system/frame.h"
+#include "system/language.h"
+#endif
 #include "system/pad.h"
 #include "system/task.h"
 #include "system/thread.h"
@@ -25,6 +41,9 @@
 #define GLYPH_SIZE 24
 #define GLYPH_ROW (GLYPH_SIZE / 8)
 #define GLYPH_WORDS (GLYPH_SIZE * GLYPH_SIZE / 32)
+#if REGION > REGION_JAPAN
+#define GLYPH_BYTES (GLYPH_SIZE * GLYPH_ROW)
+#endif
 
 /* each Shift JIS lead byte from 0x81 starts a row of WIDE_ROW codes, whose
  * trail bytes run 0x40 to 0xfc less 0x7f. font_wide follows the rows, with
@@ -41,6 +60,11 @@
  * from a space through 0x7f */
 #define WIDE_GLYPHS 3423
 #define ASCII_GLYPHS 96
+#if REGION > REGION_JAPAN
+/* one-byte characters from a space through 0xff, for the European
+ * languages' accented letters */
+#define LATIN_GLYPHS 224
+#endif
 
 #define INK_WHITE 0xffff
 
@@ -67,8 +91,10 @@
 #define BITMAP_TEXFMT (NJD_TEXFMT_RECTANGLE | NJD_TEXFMT_ARGB_1555)
 #define BITMAP_TEXATTR (NJD_TEXATTR_TYPE_MEMORY | NJD_TEXATTR_GLOBALINDEX)
 
+#if REGION != REGION_EUROPE
 #define TREE_NODES 32
 
+#endif
 /* a choice window, kept in its thread's data */
 struct choice {
     int count; /* lines to choose from */
@@ -91,18 +117,29 @@ Uint16 message_window_memory[MESSAGE_TEXTURE_PIXELS + 16]
 
 static void bitmap_print_centered(struct bitmap *bitmap, const char *text);
 static void bitmap_print_block(struct bitmap *bitmap, const char *text);
+#if REGION != REGION_EUROPE
 #ifdef NONMATCHING
-/* GCC otherwise expands the recursive child walk at each call */
-__attribute__((noinline))
+/* the most siblings tree_find_node holds to come back to */
+#define TREE_HELD 16
+/* config/1st_read/kernel.txt places tree_find_node by its name, which GCC
+ * would inline into tree_node_index, or clone */
+__attribute__((noinline, noclone))
 #endif
 static NJS_OBJECT *tree_find_node(NJS_OBJECT *node, NJS_OBJECT *object,
                                   int *count);
 static int tree_collect_nodes(NJS_OBJECT **nodes, int *count);
 
+#endif
 static const Uint32 font_wide[WIDE_GLYPHS * GLYPH_WORDS] = {
 #include "system/util/font_wide.inc"
 };
 
+#if REGION > REGION_JAPAN
+static const Uint32 font_latin[LATIN_GLYPHS * GLYPH_WORDS] = {
+#include "system/util/font_latin.inc"
+};
+
+#endif
 static const Uint32 font_ascii[ASCII_GLYPHS * GLYPH_WORDS] = {
 #include "system/util/font_ascii.inc"
 };
@@ -112,6 +149,34 @@ static const Sint8 font_widths[ASCII_GLYPHS] = {
 #include "system/util/font_widths.inc"
 };
 
+#if REGION > REGION_JAPAN
+/* each of font_latin's characters' width in dots, less 1 */
+static const Sint8 font_latin_widths[LATIN_GLYPHS] = {
+#include "system/util/font_latin_widths.inc"
+};
+
+/* a text language's font. a byte from lead_first to lead_last leads a
+ * two-byte code. a one-byte code past lead_last is the glyph's index from
+ * a space, plus lead_last - lead_first */
+struct font {
+    /* each one-byte code's glyph, as a code, or null for the code itself */
+    const Uint8 *remap;
+    const Sint8 *widths;
+    const Uint8 *glyphs;
+    /* the two-byte codes' glyphs, or null where the font has none */
+    const Uint8 *wide;
+    Uint8 lead_first;
+    Uint8 lead_last;
+};
+
+/* the fonts, by text_language */
+static const struct font fonts[TEXT_LANGUAGES] = {
+#include "system/util/fonts.inc"
+};
+/* the text language's font */
+#define FONT (&fonts[text_language])
+
+#endif
 Sint8 messages_shown;
 static Sint8 pages_active;
 static struct bitmap *texture_queue[QUEUE_SIZE];
@@ -122,10 +187,12 @@ int texture_queue_count;
 #else
 static int texture_queue_count;
 #endif
+#if REGION != REGION_EUROPE
 static Uint32 saved_attr_and;
 static Uint32 saved_attr_or;
 static Uint32 saved_control_3d;
 static NJS_MATRIX tree_matrices[TREE_NODES];
+#endif
 
 static int clamp_byte(int value)
 {
@@ -209,6 +276,11 @@ void bitmap_draw(struct bitmap *bitmap)
     if (bitmap->mode == BITMAP_EVENT && !messages_shown) {
         return;
     }
+#if REGION > REGION_JAPAN
+    if (frame_step != 0) {
+        return;
+    }
+#endif
     x = bitmap->x;
     y = bitmap->y;
     right = x + bitmap->texture_width;
@@ -283,6 +355,7 @@ void bitmap_clear(struct bitmap *bitmap)
     bitmap->cursor_x = bitmap->cursor_y = 0;
 }
 
+#if REGION <= REGION_JAPAN
 /* code's glyph, for a byte or a two-byte Shift JIS code. a byte below a
  * space takes the space's glyph. a two-byte code past the last level 1
  * kanji reads past font_wide, unchecked */
@@ -315,16 +388,103 @@ static const Uint8 *font_glyph(int code)
         return (const Uint8 *)&font_wide[index * GLYPH_WORDS];
     }
 }
+#else
+/* code's glyph in the text language's font, for a byte or a two-byte Shift
+ * JIS code. a byte below a space takes the space's glyph, and so does a
+ * two-byte code in a font without wide glyphs. a two-byte code past the
+ * last level 1 kanji reads past the wide glyphs, unchecked */
+static const Uint8 *font_glyph(int code)
+{
+    int lead_first = FONT->lead_first;
+    int lead_last = FONT->lead_last;
+    int row;
+    int index;
 
+    if (code < 0x100) {
+        if (code > lead_last) {
+            code -= lead_last - lead_first;
+        }
+        code -= ' ';
+        if (code < 0) {
+            code = 0;
+        }
+        if (FONT->remap != NULL) {
+            code = FONT->remap[code] - ' ';
+        }
+        return FONT->glyphs + (code * GLYPH_BYTES);
+    } else if (FONT->wide != NULL) {
+        row = (Uint8)(code >> 8);
+        index = (Uint8)code;
+        row -= 0x81;
+        if (index <= 0x7e) {
+            index -= 0x40;
+        } else {
+            index -= 0x41;
+        }
+        index += row * WIDE_ROW;
+        if (index >= WIDE_KANJI) {
+            index -= WIDE_KANJI_SKIP;
+        } else if (index >= WIDE_KANA) {
+            index -= WIDE_KANA_SKIP;
+        }
+        return FONT->wide + (index * GLYPH_BYTES);
+    }
+    return FONT->glyphs;
+}
+#endif
+
+#if REGION <= REGION_JAPAN
 /* code's width in dots: GLYPH_SIZE for a two-byte code. a byte below a
  * space reads before font_widths */
 static int font_width(int code)
 {
+#ifdef NONMATCHING
+    /* the image's read before font_widths meets font_ascii's last 32
+     * bytes, each 0, where make dc's link and the PC's place other data.
+     * this side keeps the image's width, 1, for a byte below a space,
+     * without the read. the measures of a centered text and a block text
+     * take it for the tab or the bell that starts each line after the
+     * first */
+    if (code < ' ') {
+        return 1;
+    }
+#endif
     if (code < 0x100) {
         return font_widths[code - ' '] + 1;
     }
     return GLYPH_SIZE;
 }
+#else
+/* code's width in dots in the text language's font: GLYPH_SIZE for a
+ * two-byte code. a byte below a space reads before the font's widths */
+int font_width(int code)
+{
+    int lead_first = FONT->lead_first;
+    int lead_last = FONT->lead_last;
+
+#ifdef NONMATCHING
+    /* the image's read before font_widths meets font_ascii's last 32
+     * bytes, each 0, where make dc's link and the PC's place other data.
+     * this side keeps the image's width, 1, for a byte below a space,
+     * without the read. the measures of a centered text and a block text
+     * take it for the tab or the bell that starts each line after the
+     * first */
+    if (code < ' ') {
+        return 1;
+    }
+#endif
+    if (code < 0x100) {
+        if (code > lead_last) {
+            code -= lead_last - lead_first;
+        }
+        if (FONT->remap != NULL) {
+            code = FONT->remap[code - ' '];
+        }
+        return FONT->widths[code - ' '] + 1;
+    }
+    return GLYPH_SIZE;
+}
+#endif
 
 void bitmap_newline(struct bitmap *bitmap)
 {
@@ -336,6 +496,7 @@ void bitmap_newline(struct bitmap *bitmap)
  * would cross the texture's right edge starts a new line first. rows above
  * or below the texture are clipped. of the control characters, only a
  * newline does anything */
+#if REGION <= REGION_JAPAN
 static void bitmap_put_char(struct bitmap *bitmap, int code)
 {
     const Uint8 *glyph;
@@ -412,6 +573,94 @@ static void bitmap_put_char(struct bitmap *bitmap, int code)
     }
     bitmap->cursor_x += bitmap->letter_spacing + width;
 }
+#else
+static void bitmap_put_char(struct bitmap *bitmap, int code)
+{
+    const Uint8 *glyph;
+    int width;
+    int texture_width;
+    Uint16 ink[2];
+    Uint16 *pixel;
+    int y;
+    Uint32 rows;
+    Uint32 row;
+    int i;
+    /* @hack type: bits signed, which widens each glyph byte with EXTS.B and
+     * shifts it with SHAR (0x8c054e7c, 0x8c054e84). the sign changes no dot,
+     * as the eight shifts only ever bring the byte's own bits to bit 0. as
+     * Uint8, EXTU.B and SHLR take their places and 22 of 225 words differ */
+    Sint8 bits;
+    Uint16 *pixels;
+
+    /* @hack redundant: cursor_y read and dropped, which leaves pixels in R8
+     * (MOV.L @(32,R14),R8 at 0x8c054e2c). without it, pixels takes R9 and 5
+     * of 225 words differ */
+    (void)bitmap->cursor_y;
+    if (code < ' ') {
+        if (code == '\n') {
+            bitmap_newline(bitmap);
+        }
+        return;
+    }
+    glyph = font_glyph(code);
+    width = font_width(code);
+    texture_width = bitmap->texture_width;
+    ink[0] = 0;
+    ink[1] = bitmap->ink;
+    if (bitmap->cursor_x > texture_width - width) {
+        bitmap_newline(bitmap);
+    }
+    if (bitmap->cursor_y < bitmap->texture_height &&
+        bitmap->cursor_y + GLYPH_SIZE - 1 >= 0) {
+        pixels = bitmap->pixels;
+        pixel = pixels + bitmap->cursor_x + (bitmap->cursor_y * texture_width);
+        y = bitmap->cursor_y;
+        rows = GLYPH_SIZE;
+        if (y < 0) {
+            rows += y;
+            glyph += -y * GLYPH_ROW;
+            pixel += -y * texture_width;
+        }
+        /* @hack spelling: row, a counter apart from rows, which counts
+         * down a copy of rows in R1 (MOV R5,R1 at 0x8c054e62, DT R1 at
+         * 0x8c054f0c). without it, rows counts down itself, the function
+         * runs 2 bytes shorter, and 111 of 225 words differ */
+        for (row = rows; row != 0; row--) {
+            /* a row before the pixels is skipped */
+            if (pixel < pixels) {
+                pixel += GLYPH_SIZE;
+                glyph += GLYPH_ROW;
+            } else {
+                for (i = 0; i < GLYPH_ROW; i++) {
+                    bits = *glyph++;
+                    *pixel++ = ink[bits & 1];
+                    bits >>= 1;
+                    *pixel++ = ink[bits & 1];
+                    bits >>= 1;
+                    *pixel++ = ink[bits & 1];
+                    bits >>= 1;
+                    *pixel++ = ink[bits & 1];
+                    bits >>= 1;
+                    *pixel++ = ink[bits & 1];
+                    bits >>= 1;
+                    *pixel++ = ink[bits & 1];
+                    bits >>= 1;
+                    *pixel++ = ink[bits & 1];
+                    bits >>= 1;
+                    *pixel++ = ink[bits & 1];
+                    bits >>= 1;
+                }
+            }
+            y++;
+            pixel += texture_width - GLYPH_SIZE;
+            if (y >= bitmap->texture_height) {
+                break;
+            }
+        }
+    }
+    bitmap->cursor_x += bitmap->letter_spacing + width;
+}
+#endif
 
 void bitmap_print(struct bitmap *bitmap, const char *text)
 {
@@ -422,24 +671,48 @@ void bitmap_print(struct bitmap *bitmap, const char *text)
     } else if (*text == '\a') {
         bitmap_print_block(bitmap, text + 1);
     } else {
+#if REGION <= REGION_JAPAN
         while ((code = (Uint8)*text++) != 0) {
             if (code >= 0x80) {
                 code = (code << 8) | (Uint8)*text++;
             }
             bitmap_put_char(bitmap, code);
         }
+#else
+        const struct font *font = &fonts[text_language];
+        int lead_first = font->lead_first;
+        int lead_last = font->lead_last;
+
+        while ((code = (Uint8)*text++) != 0) {
+            if (code >= lead_first && code <= lead_last) {
+                code = (code << 8) | (Uint8)*text++;
+            }
+            bitmap_put_char(bitmap, code);
+        }
+#endif
     }
 }
 
 /* print text up to and including its first newline */
 static void bitmap_print_line(struct bitmap *bitmap, const char *text)
 {
+#if REGION > REGION_JAPAN
+    const struct font *font = &fonts[text_language];
+    int lead_first = font->lead_first;
+    int lead_last = font->lead_last;
+#endif
     int code;
 
     while ((code = (Uint8)*text++) != 0) {
+#if REGION <= REGION_JAPAN
         if (code >= 0x80) {
             code = (code << 8) | (Uint8)*text++;
         }
+#else
+        if (code >= lead_first && code <= lead_last) {
+            code = (code << 8) | (Uint8)*text++;
+        }
+#endif
         bitmap_put_char(bitmap, code);
         if (code == '\n') {
             break;
@@ -450,6 +723,11 @@ static void bitmap_print_line(struct bitmap *bitmap, const char *text)
 /* print text, each line centered on its own in the bitmap's width */
 static void bitmap_print_centered(struct bitmap *bitmap, const char *text)
 {
+#if REGION > REGION_JAPAN
+    const struct font *font = &fonts[text_language];
+    int lead_first = font->lead_first;
+    int lead_last = font->lead_last;
+#endif
     const char *next;
     int width;
     int code;
@@ -466,9 +744,15 @@ static void bitmap_print_centered(struct bitmap *bitmap, const char *text)
             if (code == '\n') {
                 break;
             }
+#if REGION <= REGION_JAPAN
             if (code >= 0x80) {
                 code = (code << 8) | (Uint8)*next++;
             }
+#else
+            if (code >= lead_first && code <= lead_last) {
+                code = (code << 8) | (Uint8)*next++;
+            }
+#endif
             width += font_width(code) + bitmap->letter_spacing;
         }
         width -= bitmap->letter_spacing;
@@ -485,6 +769,11 @@ static void bitmap_print_centered(struct bitmap *bitmap, const char *text)
  * widest */
 static void bitmap_print_block(struct bitmap *bitmap, const char *text)
 {
+#if REGION > REGION_JAPAN
+    const struct font *font = &fonts[text_language];
+    int lead_first = font->lead_first;
+    int lead_last = font->lead_last;
+#endif
     const char *next;
     int code;
     int width;
@@ -496,9 +785,15 @@ static void bitmap_print_block(struct bitmap *bitmap, const char *text)
     do {
         width = 0;
         while ((code = (Uint8)*next++) != 0 && code != '\n') {
+#if REGION <= REGION_JAPAN
             if (code & 0x80) {
                 code = (code << 8) | (Uint8)*next++;
             }
+#else
+            if (code >= lead_first && code <= lead_last) {
+                code = (code << 8) | (Uint8)*next++;
+            }
+#endif
             width += font_width(code) + bitmap->letter_spacing;
         }
         width -= bitmap->letter_spacing;
@@ -517,9 +812,15 @@ static void bitmap_print_block(struct bitmap *bitmap, const char *text)
          * longer, and 16 of 81 words differ */
         /* NOLINTNEXTLINE(bugprone-signed-char-misuse) */
         while ((code = *next++) != 0 && code != '\n') {
+#if REGION <= REGION_JAPAN
             if (code & 0x80) {
                 next++;
             }
+#else
+            if (code >= lead_first && code <= lead_last) {
+                next++;
+            }
+#endif
         }
     } while (code != 0);
 }
@@ -660,6 +961,7 @@ static void choice_run(void)
                 chosen = choice->count - 1;
             }
         }
+#if REGION <= REGION_JAPAN
         top = bitmap->y + ((bitmap->line_spacing + GLYPH_SIZE) * chosen);
         points[0].x = points[1].x = 0.0F;
         points[2].x = points[3].x = SCREEN_WIDTH - 1.0F;
@@ -686,6 +988,36 @@ static void choice_run(void)
         njTextureFilterMode(NJD_TEXTUREFILTER_BILINEAR);
         bitmap_draw(bitmap);
         thread_yield();
+#else
+        if (frame_step == 0) {
+            top = bitmap->y + ((bitmap->line_spacing + GLYPH_SIZE) * chosen);
+            points[0].x = points[1].x = 0.0F;
+            points[2].x = points[3].x = SCREEN_WIDTH - 1.0F;
+            points[0].y = points[3].y = (top - 1) + 0.5F;
+            points[1].y = points[2].y = (top + GLYPH_SIZE + 1) + 0.5F;
+            /* the bar's red rises from 0x80 to 0xff and falls back over each 64
+             * steps of the play time */
+            pulse = play_time_get();
+            pulse = (pulse & 63) << 2;
+            if (pulse >= 0x80) {
+                pulse = 0xff - pulse;
+            }
+            colors[0].argb.a = 0x80;
+            colors[0].argb.r = pulse + 0x80;
+            colors[0].argb.g = 0;
+            colors[0].argb.b = 0;
+            colors[3] = colors[2] = colors[1] = colors[0];
+            polygon.p = points;
+            polygon.col = colors;
+            polygon.tex = NULL;
+            polygon.num = 4;
+            njTextureFilterMode(NJD_TEXTUREFILTER_POINT_SAMPLE);
+            njDrawPolygon2D(&polygon, 4, -1.2F, NJD_FILL | NJD_TRANSPARENT);
+            njTextureFilterMode(NJD_TEXTUREFILTER_BILINEAR);
+            bitmap_draw(bitmap);
+            thread_yield();
+        }
+#endif
     }
     bitmap_fade_out(bitmap);
     thread_set_status(NULL, chosen + 1);
@@ -876,6 +1208,193 @@ static void pages_run_wait(char **pages)
     pages_active = 0;
 }
 
+#if REGION > REGION_JAPAN
+/* pages_run, with text_language set to the pages' own while each page
+ * prints */
+static void pages_run_in_language(struct language_pages *pages)
+{
+    struct bitmap bitmap;
+    /* @hack type: language and saved as Sint8, whose stores back to
+     * text_language sign-extend them. as int, pages_run_in_language runs
+     * short and util.c's code ends 32 bytes early; count unmeasured */
+    Sint8 language;
+    Sint8 saved;
+    Bool shown;
+    char *text;
+    char **page = pages->pages;
+
+    shown = FALSE;
+    language = pages->language;
+    goto next;
+    do {
+        if (!shown) {
+            bitmap_init_window(&bitmap);
+            /* @hack redundant: a loop of one pass, as in pages_run, which has
+             * SHC form WINDOW_WIDTH from MESSAGE_Y (ADD #116,R11 at
+             * 0x8c05598e) and gives the function US's 202 bytes. without it,
+             * the function is 172 bytes and 90 of 101 words differ */
+            do {
+                /* @hack redundant: a loop of one pass around the swap, which
+                 * keeps language in R13 (MOV.B @R15,R13 at 0x8c055978) and
+                 * text in R12; without it, 23 of 101 words differ */
+                do {
+                    saved = text_language;
+                    /* NOLINTNEXTLINE(bugprone-signed-char-misuse) */
+                    text_language = language;
+                } while (0);
+                bitmap_print(&bitmap, text);
+                /* @hack redundant: a read of text_language that never runs,
+                 * which weighs its address more in SHC's sort of the values
+                 * that want a register, so that the sort deals WINDOW_WIDTH
+                 * ahead of MESSAGE_TEXTURE: WINDOW_WIDTH takes R11 (ADD
+                 * #116,R11 at 0x8c05598e) and MESSAGE_TEXTURE R9 (MOV #100,R9
+                 * at 0x8c055986); without it, 7 of 101 words differ */
+                if (0U) {
+                    if (text_language) {
+                    }
+                }
+                /* NOLINTNEXTLINE(bugprone-signed-char-misuse) */
+                text_language = saved;
+                bitmap_queue_add(&bitmap);
+            } while (0);
+            bitmap_fade_in(&bitmap);
+            shown = TRUE;
+        } else {
+            bitmap_fade_out_text(&bitmap);
+            bitmap_clear(&bitmap);
+            saved = text_language;
+            /* @hack redundant: a loop of one pass, as in the other arm, which
+             * keeps language in R13 and text in R12 (MOV.L @R10+,R12 at
+             * 0x8c0559ee); without it, 14 of 101 words differ */
+            do {
+                /* NOLINTNEXTLINE(bugprone-signed-char-misuse) */
+                text_language = language;
+            } while (0);
+            bitmap_print(&bitmap, text);
+            /* NOLINTNEXTLINE(bugprone-signed-char-misuse) */
+            text_language = saved;
+            bitmap_queue_add(&bitmap);
+            bitmap_fade_in_text(&bitmap);
+        }
+        bitmap_wait_skip(&bitmap, PAGE_STEPS);
+    next:
+        text = *page;
+        page++;
+    } while (text != NULL);
+    /* @hack redundant: a read of shown that never runs, which keeps shown
+     * in R11 (MOV #0,R11 at 0x8c05596a) and page in R10, and has SHC put
+     * pages_active's address in R2 (0x8c055a04); without it, 20 of 101
+     * words differ */
+    if (0U) {
+        if (shown) {
+        }
+    }
+    if (shown) {
+        bitmap_fade_out(&bitmap);
+        bitmap_release(&bitmap);
+    }
+    pages_active = 0;
+}
+
+void bitmap_show_pages_in_language(struct language_pages *pages)
+{
+    pages_active = 1;
+    /* NOLINTNEXTLINE(clang-diagnostic-pedantic) */
+    thread_create(pages_run_in_language, (void *)pages, 0);
+}
+
+#if REGION != REGION_EUROPE
+/* pages_run, but each page shows PAGE_STEPS steps while pages->hold is 1,
+ * and any other hold ends the pages */
+static void pages_run_while(struct held_pages *pages)
+{
+    struct bitmap bitmap;
+    Bool shown;
+    char *text;
+    char **page;
+    int wait;
+
+    shown = FALSE;
+    page = pages->pages;
+    goto next;
+    do {
+        if (!shown) {
+            /* @hack redundant: window, a second name for bitmap, set again
+             * in a block that never runs, and faded below. the two records
+             * tip the allocator's ties so that MESSAGE_Y takes R8 and
+             * WINDOW_WIDTH R10 (MOV R8,R10 at 0x8c055a90). without window,
+             * 4 of 129 words differ; without the never-run store, 5 */
+            struct bitmap *window;
+
+            bitmap_init_window(&bitmap);
+            window = &bitmap;
+            /* @hack redundant: the never-run store of window, which the tag
+             * above counts */
+            if (0) {
+                window = &bitmap;
+            }
+            bitmap_clear(window);
+            /* @hack redundant: an empty block that ends the one before it
+             * (BSR bitmap_print at 0x8c055aaa); without it, 2 of 129 words
+             * differ */
+            if (0) {
+            }
+            bitmap_print(&bitmap, text);
+            bitmap_queue_add(&bitmap);
+            bitmap_fade_in(&bitmap);
+            shown = TRUE;
+        } else {
+            bitmap_fade_out_text(&bitmap);
+            bitmap_clear(&bitmap);
+            bitmap_print(&bitmap, text);
+            bitmap_queue_add(&bitmap);
+            bitmap_fade_in_text(&bitmap);
+        }
+        wait = PAGE_STEPS;
+        while (wait-- != 0 && text != NULL) {
+            switch (pages->hold) {
+            case 1:
+                bitmap_draw(&bitmap);
+                thread_yield();
+                break;
+            case -1:
+            default:
+                text = NULL;
+                /* @hack redundant: the store again, never run, which gives
+                 * US's loop and MOV.L @R9+,R14 (0x8c055b06); without it, the
+                 * function is 292 bytes and 89 of 129 words differ */
+                if (0) {
+                    text = NULL;
+                }
+                break;
+            }
+        }
+        if (text == NULL) {
+            break;
+        }
+    next:
+        text = *page++;
+    } while (text != NULL);
+    if (shown) {
+        /* @hack redundant: faded, a second name for bitmap (see window
+         * above); without it, 4 of 129 words differ */
+        struct bitmap *faded = &bitmap;
+
+        bitmap_fade_out(faded);
+    }
+    bitmap_release(&bitmap);
+    pages_active = 0;
+}
+
+void bitmap_show_pages_while(struct held_pages *pages)
+{
+    pages_active = 1;
+    /* NOLINTNEXTLINE(clang-diagnostic-pedantic) */
+    thread_create(pages_run_while, (void *)pages, 0);
+}
+
+#endif
+#endif
 void bitmap_show_pages_until_b(char **pages)
 {
     pages_active = 1;
@@ -997,6 +1516,7 @@ void bitmap_queue_add(struct bitmap *bitmap)
     ++texture_queue_count;
 }
 
+#if REGION != REGION_EUROPE
 Angle angle_approach(Angle from, Angle to, Angle step)
 {
     Sint16 difference;
@@ -1071,6 +1591,34 @@ Angle angle_unwrap(Angle from, Angle to)
 
 int vector_angle(NJS_VECTOR *v1, NJS_VECTOR *v2, NJS_VECTOR *normal)
 {
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+    /* faster: use shz_acosf, and skip the cross product entirely when normal
+     * is NULL (otherwise test sign directly with unnormalized cross product) */
+    shz_vec3_t a = zam_load_vec3(v1);
+    shz_vec3_t b = zam_load_vec3(v2);
+    int angle = (int)(shz_acosf(shz_vec3_dot(a, b)) * ANGLE_PER_RADIAN);
+
+    if (normal != NULL &&
+        shz_vec3_dot(zam_load_vec3(normal), shz_vec3_cross(a, b)) < 0.0F) {
+        angle = 0x10000 - angle;
+    }
+    return angle;
+#else
+    /* faster: skip njOuterProduct when normal is NULL */
+    NJS_VECTOR cross;
+    int angle;
+
+    angle = (int)(acosf(njInnerProduct(v1, v2)) * ANGLE_PER_RADIAN);
+    if (normal != NULL) {
+        njOuterProduct(v1, v2, &cross);
+        if (njInnerProduct(normal, &cross) < 0.0F) {
+            angle = 0x10000 - angle;
+        }
+    }
+    return angle;
+#endif
+#else
     NJS_VECTOR cross;
     int angle;
 
@@ -1080,10 +1628,44 @@ int vector_angle(NJS_VECTOR *v1, NJS_VECTOR *v2, NJS_VECTOR *normal)
         angle = 0x10000 - angle;
     }
     return angle;
+#endif
 }
 
 Bool draw_on_screen(struct task_work *work)
 {
+#ifdef NONMATCHING
+    /* faster: njProjectScreen only reads XMTRX so drop the redundant
+     * njPushMatrix/njPopMatrix; compute margin with shz_inv_sqrtf_fsrra(dist2)
+     * instead of FSQRT+FDIV, and test x against [-margin, SCREEN_WIDTH+margin]
+     * without dividing */
+    NJS_POINT2 point;
+    Float margin = 0.0F;
+#ifdef DREAMCAST
+    Float dist_sq = shz_vec3_distance_sqr(zam_load_vec3(&camera_work->pos),
+                                          zam_load_vec3(&work->pos));
+
+    njProjectScreen(NULL, &work->pos, &point);
+    if (dist_sq > 0.0F) {
+        margin = 3000.0F * shz_inv_sqrtf_fsrra(dist_sq);
+    }
+#else
+    Float distance;
+
+    njProjectScreen(NULL, &work->pos, &point);
+    distance = njDistanceP2P(&camera_work->pos, &work->pos);
+    if (distance != 0.0F) {
+        margin = 3000.0F / distance;
+    }
+#endif
+    point.x = port_view_x(point.x);
+    if (point.x < -margin || point.x > SCREEN_WIDTH + margin) {
+        return FALSE;
+    }
+    if (SQUARE(SCREEN_MIDDLE_Y - point.y) < SQUARE(margin + SCREEN_MIDDLE_Y)) {
+        return TRUE;
+    }
+    return FALSE;
+#else
     NJS_POINT2 point;
     Float distance;
     Float margin;
@@ -1093,10 +1675,6 @@ Bool draw_on_screen(struct task_work *work)
     njProjectScreen(NULL, &work->pos, &point);
     njPopMatrix(1);
     distance = njDistanceP2P(&camera_work->pos, &work->pos);
-#ifdef NONMATCHING
-    /* keeps the value the tag below names: a margin of 0 */
-    margin = 0.0F;
-#endif
     /* @bug uninitialized: at distance 0, the BT at 0x8c058df4 skips the
      * division that sets margin. the FADD at 0x8c058e02 then reads FR4 as
      * njDistanceP2P left it, holding the squared distance, 0 */
@@ -1104,10 +1682,6 @@ Bool draw_on_screen(struct task_work *work)
     if (distance != 0.0F) {
         margin = 3000.0F / distance;
     }
-#ifdef NONMATCHING
-    /* x as port.h's window holds it, so that 16:9 widens the test */
-    point.x = port_view_x(point.x);
-#endif
     across = (point.x + margin) / (SCREEN_WIDTH + (2.0F * margin));
     if (across < 0.0F || across > 1.0F) {
         return FALSE;
@@ -1116,6 +1690,7 @@ Bool draw_on_screen(struct task_work *work)
         return TRUE;
     }
     return FALSE;
+#endif
 }
 
 void model_blend(NJS_MODEL *from, NJS_MODEL *to, NJS_MODEL *out, Float blend)
@@ -1341,12 +1916,14 @@ static void point_add_normal(NJS_VECTOR *sums, Float *counts, Uint32 points,
 /* model_calc_point_normals' loop walks the strips once for each point, and
  * this walks them once. each point's sum starts at 0.0F and adds the same
  * face normals in the same order. a triangle adds once to each point it
- * names. so each sum, count and quotient is the same. it zeroes every sum
- * before it reads a strip. so model->normals must overlap no meshset, strip
- * or face normal, as in every model the game passes. it returns TRUE once
- * every point's normal is written. it writes nothing and returns FALSE for
- * a model past ONCE_POINTS points or with polygons other than strips. no
- * model the game passes has either */
+ * names. so each sum and count is the same. the PC divides each sum by its
+ * count, so each quotient is the same there. make dc scales the sums by the
+ * count's reciprocal, by FSRRA. it zeroes every sum before it reads a strip.
+ * so model->normals must overlap no meshset, strip or face normal, as in
+ * every model the game passes. it returns TRUE once every point's normal is
+ * written. it writes nothing and returns FALSE for a model past ONCE_POINTS
+ * points or with polygons other than strips. no model the game passes has
+ * either */
 static Bool model_point_normals_once(NJS_MODEL *model)
 {
     Uint32 points = model->nbPoint;
@@ -1403,9 +1980,23 @@ static Bool model_point_normals_once(NJS_MODEL *model)
         }
     }
     for (point = 0; point < points; ++point) {
+#ifdef DREAMCAST
+        /* a count is a number of faces, a whole number from 0. so SH4ZAM's
+         * shz_invf_fsrra, FSRRA of the count's square, gives its
+         * reciprocal, within 2^-20 of 1 / count. a point no face names
+         * keeps a count of 0, and its sums of 0 times the infinite
+         * reciprocal give NaNs, as 0 / 0 does. the normals light the
+         * model alone */
+        Float inverse = shz_invf_fsrra(counts[point]);
+
+        sums[point].x *= inverse;
+        sums[point].y *= inverse;
+        sums[point].z *= inverse;
+#else
         sums[point].x /= counts[point];
         sums[point].y /= counts[point];
         sums[point].z /= counts[point];
+#endif
     }
     return TRUE;
 }
@@ -1547,6 +2138,27 @@ int tree_node_index(NJS_OBJECT *root, NJS_OBJECT *object)
     }
     return count;
 }
+#ifdef NONMATCHING
+
+/* tree_find_node as a walk that calls itself for each child's tree. GCC
+ * otherwise expands the recursive child walk at each call */
+static __attribute__((noinline)) NJS_OBJECT *
+tree_walk_node(NJS_OBJECT *node, NJS_OBJECT *object, int *count)
+{
+    while (node != object) {
+        (*count)++;
+        if (node->child != NULL &&
+            tree_walk_node(node->child, object, count) == object) {
+            return object;
+        }
+        if (node->sibling == NULL) {
+            return NULL;
+        }
+        node = node->sibling;
+    }
+    return object;
+}
+#endif
 
 /* object when the walk from node reaches it, and null otherwise. the walk
  * takes each node, then its child's tree, then its next sibling's. *count
@@ -1555,17 +2167,39 @@ static NJS_OBJECT *tree_find_node(NJS_OBJECT *node, NJS_OBJECT *object,
                                   int *count)
 {
 #ifdef NONMATCHING
+    /* this side walks in a loop, in the walk's order, and keeps the count
+     * in a local. it holds the sibling of each node whose child it takes,
+     * and comes back to the latest where a node has no sibling. a tree that
+     * would hold more than TREE_HELD at once takes tree_walk_node's walk
+     * from the start */
+    NJS_OBJECT *held[TREE_HELD];
+    NJS_OBJECT **top = held;
+    NJS_OBJECT *root = node;
+    int passed = *count;
+
     while (node != object) {
-        (*count)++;
-        if (node->child != NULL &&
-            tree_find_node(node->child, object, count) == object) {
-            return object;
+        NJS_OBJECT *child = node->child;
+        NJS_OBJECT *next = node->sibling;
+
+        passed++;
+        if (child != NULL) {
+            if (next != NULL) {
+                if (top == &held[TREE_HELD]) {
+                    return tree_walk_node(root, object, count);
+                }
+                *top++ = next;
+            }
+            next = child;
+        } else if (next == NULL) {
+            if (top == held) {
+                object = NULL;
+                break;
+            }
+            next = *--top;
         }
-        if (node->sibling == NULL) {
-            return NULL;
-        }
-        node = node->sibling;
+        node = next;
     }
+    *count = passed;
     return object;
 #else
     NJS_OBJECT *next;
@@ -1598,7 +2232,24 @@ Float float_wrap(Float value, Float period)
     if (period == 0.0F) {
         return 0.0F;
     }
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+    /* faster: use SH4ZAM's inline shz_floorf (FTRC/FLOAT) while the quotient
+     * can have a fractional part; |q| >= 2^23 is already integral in float */
+    {
+        Float q = value / period;
+
+        if (shz_fabsf(q) < 8388608.0F) {
+            return value - (shz_floorf(q) * period);
+        }
+        return value - (q * period);
+    }
+#else
     return value - (floorf(value / period) * period);
+#endif
+#else
+    return value - (floorf(value / period) * period);
+#endif
 }
 
 int tree_list_nodes(NJS_OBJECT *root, NJS_OBJECT **nodes)
@@ -1758,12 +2409,16 @@ int world_sweep_ball(NJS_POINT3 *pos, NJS_VECTOR *speed, struct angles *ang,
         unit_y.x = 0.0F;
         unit_y.y = 1.0F;
         unit_y.z = 0.0F;
+#ifdef NONMATCHING
+        zam_vec3_turn_yxz(ang->x, ang->y, ang->z, &unit_y, &up);
+#else
         njPushMatrix(&_unit_matrix_);
         TURN(njRotateZ, ang->z);
         TURN(njRotateX, ang->x);
         TURN(njRotateY, ang->y);
         njCalcVector(NULL, &unit_y, &up);
         njPopMatrix(1);
+#endif
         contact->normal = up;
     }
     contact->pos = *pos;
@@ -2169,3 +2824,5 @@ void model_weld(NJS_OBJECT *object, NJS_MOTION *motion, Float frame,
         welds++;
     }
 }
+
+#endif

@@ -241,6 +241,12 @@ void overlay_end(Uint32 wait, Uint32 busy, int late)
 
             readout_measure(now, spent > waited ? spent - waited : 0,
                             present_shown(late));
+        } else {
+            /* a skip's frames add to no count, so the half second starts
+             * again, empty, from the last of them */
+            memset(&half, 0, sizeof(half));
+            half.start = now;
+            half.flips = _nj_vsync_count_;
         }
         frame_end_ns = now;
         frame_waited_ns = sa1_figures.waited_ns;
@@ -332,6 +338,11 @@ void sa1_wide_on(void)
 
 void sa1_fast_on(void)
 {
-    port_toggles[TOGGLE_FAST] = TRUE;
+    sa1_fast_set(TRUE);
+}
+
+void sa1_fast_set(int on)
+{
+    port_toggles[TOGGLE_FAST] = on ? TRUE : FALSE;
     port_chosen[TOGGLE_FAST] = TRUE;
 }

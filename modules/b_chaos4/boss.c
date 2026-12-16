@@ -230,6 +230,7 @@ static void move(struct task_work *work, struct task_motion *motion,
      * whose cases fall through, move takes a pool of its own, and 209 of
      * 249 words differ */
     switch (record->move & MOVE_HOW) {
+#if REGION <= REGION_JAPAN
     case MOVE_STILL:
         goto finish_movement;
     case MOVE_DRIFT:
@@ -237,6 +238,15 @@ static void move(struct task_work *work, struct task_motion *motion,
     case MOVE_TOWARD_ACROSS:
     case MOVE_TOWARD:
         break;
+#else
+    case MOVE_TOWARD:
+    case MOVE_TOWARD_ACROSS:
+        break;
+    case MOVE_DRIFT:
+        goto apply_velocity;
+    case MOVE_STILL:
+        goto finish_movement;
+#endif
     default:
         goto finish_movement;
     }
@@ -369,12 +379,21 @@ static Uint8 choose_pad(struct chaos *extra)
         case 5:
             chance = 0.6F;
             break;
+#if REGION <= REGION_JAPAN
         case 3:
         case 4:
             chance = 0.7F;
             break;
         case 1:
         case 2:
+#else
+        case 4:
+        case 3:
+            chance = 0.7F;
+            break;
+        case 2:
+        case 1:
+#endif
             chance = 0.9F;
             break;
         }
@@ -387,6 +406,7 @@ static Uint8 choose_pad(struct chaos *extra)
     return requested;
 }
 
+#if REGION <= REGION_JAPAN
 /* choose his mode after a swim. every SURFACE_COUNT calls, or every
  * SURFACE_COUNT_LAST at LAST_HEALTH or less, it is BOSS_SURFACE. while
  * player 0 flies it is BOSS_LEAP. otherwise it is a choice from the row of
@@ -489,6 +509,89 @@ last_choice:
         boss_last_mode = work->mode;
     }
 }
+#else
+/* choose his mode after a swim. every SURFACE_COUNT calls, or every
+ * SURFACE_COUNT_LAST at LAST_HEALTH or less, it is BOSS_SURFACE. while
+ * player 0 flies it is BOSS_LEAP. otherwise it is a choice from the row of
+ * attack_choices for his health and player 0's distance; in Tails' fight he
+ * then sickles where he would split */
+static void choose_attack(struct task *task)
+{
+    struct task_work *work = task->work;
+    struct chaos *extra = task->extra;
+    struct chaos4 *record = CHAOS4_VARS(work)->record;
+    Float distance;
+    Float chance;
+    int limit;
+    Uint8 health_band;
+    Uint8 distance_band;
+    int i;
+
+    limit = extra->health <= LAST_HEALTH ? SURFACE_COUNT_LAST : SURFACE_COUNT;
+    if (++record->attack_count >= limit) {
+        record->attack_count = 0;
+        if (work->mode != BOSS_SURFACE) {
+            boss_next_mode = BOSS_SURFACE;
+            boss_last_mode = work->mode;
+        }
+        return;
+    }
+    if (chaos4_player_flying()) {
+        if (work->mode != BOSS_LEAP) {
+            boss_next_mode = BOSS_LEAP;
+            boss_last_mode = work->mode;
+        }
+        return;
+    }
+    if (extra->health <= HEALTH_LOW) {
+        health_band = 2;
+    } else if (extra->health <= HEALTH_MIDDLE) {
+        health_band = 1;
+    } else {
+        health_band = 0;
+    }
+    distance = njSqrt(SQUARE(work->pos.x - player_work[0]->pos.x) +
+                      SQUARE(work->pos.z - player_work[0]->pos.z));
+    if (distance < DISTANCE_NEAR) {
+        distance_band = 0;
+    } else if (distance < DISTANCE_MIDDLE) {
+        distance_band = 1;
+    } else {
+        distance_band = 2;
+    }
+    chance = rand() * RAND_SCALE;
+    for (i = 0; i < 2; i++) {
+        if (attack_choices[health_band][distance_band][i + 1].mode ==
+                ATTACK_END ||
+            chance <= attack_choices[health_band][distance_band][i].bound) {
+            if ((int)attack_choices[health_band][distance_band][i].mode !=
+                work->mode) {
+                boss_next_mode =
+                    attack_choices[health_band][distance_band][i].mode;
+                boss_last_mode = work->mode;
+            }
+            if (get_character() == CHARACTER_TAILS &&
+                boss_next_mode == BOSS_SPLIT) {
+                if (work->mode != BOSS_SICKLE) {
+                    boss_next_mode = BOSS_SICKLE;
+                    boss_last_mode = work->mode;
+                }
+            }
+            return;
+        }
+    }
+    if ((int)attack_choices[health_band][distance_band][2].mode != work->mode) {
+        boss_next_mode = attack_choices[health_band][distance_band][2].mode;
+        boss_last_mode = work->mode;
+    }
+    if (get_character() == CHARACTER_TAILS && boss_next_mode == BOSS_SPLIT) {
+        if (work->mode != BOSS_SICKLE) {
+            boss_next_mode = BOSS_SICKLE;
+            boss_last_mode = work->mode;
+        }
+    }
+}
+#endif
 
 /* make the first material of each object in objects, a null-ended list,
  * translucent at percent of full alpha */
@@ -528,10 +631,19 @@ static void take_hit(struct task_work *work)
          * after the first turns the last hit's world speed again, not the speed
          * in the frame player 0 faces (JSR at 0x0c900c68) */
         player_turn_to_world(player_work[0], &hit_recoil);
+#if REGION <= REGION_JAPAN
         /* @hack spelling: x read through hit_recoil's address, and y and z as
          * members, which loads each member from a pool entry of its own
          * (0x0c900c6c to 0x0c900c72). as members, 51 of 51 words differ */
         player_set_speed(0, (&hit_recoil)->x, hit_recoil.y, hit_recoil.z);
+#else
+        /* @hack spelling: x read through a Float pointer, and y and z as
+         * members, which loads each member from a pool entry of its own
+         * (0x0c900b8a to 0x0c900b90). as members, SHC loads hit_recoil's
+         * address once, into R14, and take_hit and the 3 functions after it
+         * differ */
+        player_set_speed(0, *(Float *)&hit_recoil, hit_recoil.y, hit_recoil.z);
+#endif
     }
 }
 
@@ -745,6 +857,7 @@ static void splash(struct chaos4 *record)
         for (i = 0; i < CHAOS4_SHAPES; i++) {
             chance = 0.0F;
             depth = -boss_points[i].pos.y + SWAMP_Y;
+#if REGION <= REGION_JAPAN
             if (depth <= 10.0F) {
                 chance = 0.25F;
             } else if (depth <= 20.0F) {
@@ -754,6 +867,17 @@ static void splash(struct chaos4 *record)
             } else if (depth <= 40.0F) {
                 chance = 0.05F;
             }
+#else
+            if (depth <= 10.0F) {
+                chance = 0.05F;
+            } else if (depth <= 20.0F) {
+                chance = 0.02F;
+            } else if (depth <= 30.0F) {
+                chance = 0.01F;
+            } else if (depth <= 40.0F) {
+                chance = 0.0F;
+            }
+#endif
             if (rand() * RAND_SCALE <= chance) {
                 /* @hack spelling: the point copied through position's address,
                  * which stores each member through a fresh copy of R15 (MOV
@@ -784,14 +908,43 @@ static void draw(struct task_work *work, struct chaos *state)
     int animation;
     Angle angle;
     NJS_ACTION *action;
+#ifdef NONMATCHING
+    Sint16 blinked;
+
+    /* he has no callback, so the pass of a split frame, a frame of play
+     * shown as two pictures, replays step 0's draws of him for the second.
+     * step 1 draws him for that picture where port.h's FRAME_DRAWS says, as
+     * his own step posed and welded him, and the pass then leaves him to
+     * that draw. where it says not, the pass replays step 0's draws. step 0
+     * alone animates his surface, updates his ribbon and steps his arm's
+     * springs, as shipped. his blink reads the parity of his steps, which
+     * his step counts after this draw. step 1's draw takes the count step
+     * 0's found, so each picture blinks as the shipped one does, and it
+     * leaves CHAOS_BLINKED as step 0's draw left it */
+    if (!FRAME_DRAWS()) {
+        return;
+    }
+    present_untimed(TRUE);
+    blinked = extra->flags & CHAOS_BLINKED;
+    if (frame_step != 0) {
+        extra->steps--;
+    }
+#else
     if (frame_step) {
         return;
     }
+#endif
     njSetMotionCallback(set_material);
     chaos_light_follow(work);
     draw_control_save();
     draw_control_set(NJD_CONTROL_3D_OFFSET_MATERIAL);
+#ifdef NONMATCHING
+    if (frame_step == 0) {
+        chaos_animate_surface(state);
+    }
+#else
     chaos_animate_surface(state);
+#endif
     njSetTexture(extra->texlist);
     animation = state->motion.current;
     njPushMatrix(NULL);
@@ -812,7 +965,13 @@ static void draw(struct task_work *work, struct chaos *state)
         njSetConstantMaterial(&extra->colors[0]);
         if (record->draw & DRAW_BODY) {
             draw_action(action, state->motion.frame);
+#ifdef NONMATCHING
+            if (frame_step == 0) {
+                ribbon_update();
+            }
+#else
             ribbon_update();
+#endif
         } else if (record->draw & DRAW_BLOB) {
             njScale(NULL, work->scl.x, work->scl.y, work->scl.z);
             draw_tree(&chaos4_blob_object);
@@ -823,6 +982,13 @@ static void draw(struct task_work *work, struct chaos *state)
     draw_arm(work);
     draw_control_restore();
     njSetMotionCallback(NULL);
+#ifdef NONMATCHING
+    if (frame_step != 0) {
+        extra->steps++;
+        extra->flags = (extra->flags & ~CHAOS_BLINKED) | blinked;
+    }
+    present_untimed(FALSE);
+#endif
 }
 
 static void draw_arm(struct task_work *work)

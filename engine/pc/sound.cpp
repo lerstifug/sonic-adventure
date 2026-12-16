@@ -315,11 +315,102 @@ double tick_frames(uint32_t tempo)
     return RATE * tempo / 800.0 / 1000.0;
 }
 
+/* what a read of sound memory where nothing lies points at */
+const uint8_t no_bytes[16] = {};
+
 } // namespace
+
+#ifdef PC_SOUND_BANKS
+const uint8_t *Sound::span(uint32_t address, uint32_t &bytes) const
+{
+    /* the newest bank over address, as the last bytes written there */
+    for (uint32_t i = bank_count_; i-- > 0;) {
+        const BankBytes &b = banks_[i];
+
+        if (address >= b.from && address < b.to) {
+            uint32_t left = address - b.from < b.kept ? b.kept - (address - b.from) : 0;
+
+            bytes = bytes < left ? bytes : left;
+            return left ? b.data + (address - b.from) : no_bytes;
+        }
+    }
+    bytes = 0;
+    return no_bytes;
+}
+
+uint8_t Sound::sample_byte(uint32_t address) const
+{
+    uint32_t one = 1;
+    const uint8_t *at = span(address, one);
+
+    return one ? *at : 0;
+}
+
+/* a bank the render took, its bytes in data, a block of the heap's: the
+ * banks it lies wholly over go */
+void Sound::hold(uint32_t address, uint32_t bytes, uint8_t *data)
+{
+    uint32_t to = address + bytes, kept = 0;
+
+    for (uint32_t i = 0; i < bank_count_; i++) {
+        if (banks_[i].from >= address && banks_[i].to <= to) {
+            free(banks_[i].data);
+            continue;
+        }
+        banks_[kept++] = banks_[i];
+    }
+    bank_count_ = kept;
+    if (bank_count_ == BANK_BYTES) {
+        free(banks_[0].data);
+        memmove(banks_, banks_ + 1, (BANK_BYTES - 1) * sizeof banks_[0]);
+        bank_count_--;
+    }
+    banks_[bank_count_++] = BankBytes{address, to, bytes, data};
+}
+
+/* the bank at address keeps its first kept bytes alone */
+void Sound::hold_only(uint32_t address, uint32_t kept)
+{
+    for (uint32_t i = bank_count_; i-- > 0;) {
+        BankBytes &b = banks_[i];
+
+        if (b.from == address) {
+            if (kept < b.kept) {
+                void *less = realloc(b.data, kept);
+
+                if (less != nullptr) {
+                    b.data = static_cast<uint8_t *>(less);
+                    b.kept = kept;
+                }
+            }
+            return;
+        }
+    }
+}
+#else
+const uint8_t *Sound::span(uint32_t address, uint32_t &bytes) const
+{
+    if (address >= SOUND_MEMORY) {
+        bytes = 0;
+        return no_bytes;
+    }
+    bytes = bytes < SOUND_MEMORY - address ? bytes : SOUND_MEMORY - address;
+    return memory_ + address;
+}
+
+uint8_t Sound::sample_byte(uint32_t address) const
+{
+    return address < SOUND_MEMORY ? memory_[address] : 0;
+}
+#endif
 
 bool Sound::create()
 {
+#ifdef PC_SOUND_BANKS
+    memory_ = nullptr;
+#else
     memory_ = static_cast<uint8_t *>(calloc(SOUND_MEMORY, 1));
+#endif
     bytes_ = static_cast<uint8_t *>(malloc(SOUND_BYTES));
     queue_ = static_cast<Entry *>(calloc(QUEUE, sizeof(Entry)));
     for (Stream &s : streams_) {
@@ -334,7 +425,11 @@ bool Sound::create()
             c = Channel{};
         }
     }
+#ifdef PC_SOUND_BANKS
+    bool made = bytes_ && queue_;
+#else
     bool made = memory_ && bytes_ && queue_;
+#endif
 
     for (const Stream &s : streams_) {
         made = made && s.data;
@@ -347,6 +442,12 @@ bool Sound::create()
 
 void Sound::destroy()
 {
+#ifdef PC_SOUND_BANKS
+    for (uint32_t i = 0; i < bank_count_; i++) {
+        free(banks_[i].data);
+    }
+    bank_count_ = 0;
+#endif
     free(memory_);
     free(bytes_);
     free(queue_);
@@ -465,14 +566,32 @@ sa_result Sound::load(const sa_audio_bank &bank)
      * the game's thread, and the entry tells the render of them. a voice
      * that still plays what lay there hears the new bytes a moment early */
     if (bank.bytes != 0) {
+#ifdef PC_SOUND_BANKS
+        /* the PS2's: the bytes in a block of their own, which the render
+         * takes in among the banks (hold) */
+        uint8_t *held = static_cast<uint8_t *>(malloc(bank.bytes));
+
+        if (held == nullptr) {
+            return SA_ERR_FULL;
+        }
+        memcpy(held, bank.data, bank.bytes);
+        entry.bank.data = held;
+#else
         memcpy(memory_ + bank.address, bank.data, bank.bytes);
+#endif
         if (bank.address + bank.bytes > reach_) {
             reach_ = bank.address + bank.bytes;
             fprintf(stderr, "sa1: the banks reach %u bytes into sound memory\n",
                     static_cast<unsigned>(reach_));
         }
     }
-    return push(entry, nullptr, 0) ? SA_OK : SA_ERR_FULL;
+    if (push(entry, nullptr, 0)) {
+        return SA_OK;
+    }
+#ifdef PC_SOUND_BANKS
+    free(const_cast<void *>(entry.bank.data));
+#endif
+    return SA_ERR_FULL;
 #else
     return push(entry, bank.data, bank.bytes) ? SA_OK : SA_ERR_FULL;
 #endif
@@ -543,8 +662,16 @@ void Sound::drain()
 #ifdef SA_SMALL
         /* load() put a bank's bytes in sound memory already */
         if (e.what == ENTRY_BANK) {
-            data = memory_ + e.bank.address;
             bytes = e.bank.bytes;
+#ifdef PC_SOUND_BANKS
+            /* on the PS2 its block, which the banks take in here */
+            if (bytes != 0) {
+                hold(e.bank.address, bytes, static_cast<uint8_t *>(const_cast<void *>(e.bank.data)));
+            }
+            data = span(e.bank.address, bytes);
+#else
+            data = memory_ + e.bank.address;
+#endif
         }
 #endif
         if (e.what == ENTRY_BANK) {
@@ -813,7 +940,7 @@ int Sound::added_level(const Voice &v, int x) const
     if (v.levels) {
         /* an entry past 127 counts as 127: a rise would take the gain past
          * full scale */
-        int level = memory_[v.levels + (x < 0 ? 0 : x > 127 ? 127 : x)];
+        int level = sample_byte(v.levels + (x < 0 ? 0 : x > 127 ? 127 : x));
 
         return 2 * (127 - (level > 127 ? 127 : level));
     }
@@ -875,8 +1002,8 @@ void Sound::note_on(uint32_t port, uint32_t channel, uint32_t key,
 {
     const Channel &c = channels_[port][channel];
     Place place = programs_[c.bank];
-    const uint8_t *bank = memory_ + place.address;
     uint32_t size = place.bytes;
+    const uint8_t *bank = span(place.address, size);
     bool played = false;
 
     if (size < 0x30 || memcmp(bank, "SMPB", 4) != 0) {
@@ -1031,12 +1158,12 @@ int32_t Sound::sample(Voice &v, uint32_t at)
         if (v.start + 2 * at + 2 > SOUND_MEMORY) {
             return 0;
         }
-        return static_cast<int16_t>(read16(memory_ + v.start + 2 * at));
+        return static_cast<int16_t>(sample_byte(v.start + 2 * at) | sample_byte(v.start + 2 * at + 1) << 8);
     case FORMAT_PCM8:
         if (v.start + at >= SOUND_MEMORY) {
             return 0;
         }
-        return static_cast<int8_t>(memory_[v.start + at]) * 256;
+        return static_cast<int8_t>(sample_byte(v.start + at)) * 256;
     default:
         break;
     }
@@ -1051,7 +1178,7 @@ int32_t Sound::sample(Voice &v, uint32_t at)
         if (v.start + n / 2 >= SOUND_MEMORY) {
             return 0;
         }
-        uint32_t code = memory_[v.start + n / 2] >> (n & 1 ? 4 : 0) & 15;
+        uint32_t code = sample_byte(v.start + n / 2) >> (n & 1 ? 4 : 0) & 15;
 
         v.previous = v.value;
         adpcm_decode(code, v.value, v.quant);
@@ -1073,7 +1200,7 @@ int32_t Sound::loop_first(Voice &v)
     if (!v.loop_saved || v.start + n / 2 >= SOUND_MEMORY) {
         return 0;
     }
-    adpcm_decode(memory_[v.start + n / 2] >> (n & 1 ? 4 : 0) & 15, value,
+    adpcm_decode(sample_byte(v.start + n / 2) >> (n & 1 ? 4 : 0) & 15, value,
                  quant);
     return value;
 }
@@ -1362,13 +1489,21 @@ bool Sound::stream_decode(Stream &s)
         }
         int32_t gain = static_cast<int32_t>(big16(from) & 0x1fff) + 1;
 
-        for (uint32_t i = 0; i < ADX_CODES; i++) {
-            int8_t byte = static_cast<int8_t>(from[2 + i / 2]);
-            int32_t code = i & 1 ? ADX_STEP[byte & 15] : byte >> 4;
-            int32_t x =
-                clamp16(gain * code + ((s.k0 * newer + s.k1 * older) >> 12));
+        int32_t k0 = s.k0, k1 = s.k1;
+        int16_t *to = s.block[ch];
 
-            s.block[ch][i] = static_cast<int16_t>(x);
+        /* a byte's two codes at a time, its high first */
+        for (uint32_t i = 0; i < ADX_CODES; i += 2) {
+            int8_t byte = static_cast<int8_t>(from[2 + i / 2]);
+            int32_t x =
+                clamp16(gain * (byte >> 4) + ((k0 * newer + k1 * older) >> 12));
+
+            to[i] = static_cast<int16_t>(x);
+            older = newer;
+            newer = x;
+            x = clamp16(gain * ADX_STEP[byte & 15] +
+                        ((k0 * newer + k1 * older) >> 12));
+            to[i + 1] = static_cast<int16_t>(x);
             older = newer;
             newer = x;
         }
@@ -1456,7 +1591,7 @@ void Sound::sequence_start(uint32_t port, uint32_t bank, uint32_t number)
     }
     sequence_stop(port);
     Place place = sequence_banks_[bank];
-    const uint8_t *at = memory_ + place.address;
+    const uint8_t *at = span(place.address, place.bytes);
     Sequence &q = sequences_[port];
 
     if (place.bytes < 16 || memcmp(at, "SMSB", 4) != 0 ||
@@ -1499,8 +1634,8 @@ void Sound::sequence_stop(uint32_t port)
  * EVENT_UNREAD goes unread */
 void Sound::sequence_event(uint32_t port, Sequence &q)
 {
-    const uint8_t *m = memory_ + q.at;
     uint32_t room = q.end - q.at, step = 0, used = 0;
+    const uint8_t *m = span(q.at, room);
     uint32_t c = room ? m[0] : EVENT_END;
 
     if (c < 0x80 && room >= 5) {
@@ -1573,9 +1708,10 @@ void Sound::sequence_frame(uint32_t port)
  * from 16 */
 void Sound::fx_program(uint32_t program, uint32_t output_set)
 {
-    const uint8_t *fpb = memory_ + fx_programs_.address;
-    const uint8_t *fob = memory_ + fx_outputs_.address;
-    uint32_t size = fx_programs_.bytes;
+    Place programs = fx_programs_, outputs = fx_outputs_;
+    const uint8_t *fpb = span(programs.address, programs.bytes);
+    const uint8_t *fob = span(outputs.address, outputs.bytes);
+    uint32_t size = programs.bytes;
     const uint8_t *table = size >= 20 && program < read32(fpb + 12)
                                ? within(fpb, size, 0x10, program + 1, 4)
                                : nullptr;
@@ -1591,7 +1727,7 @@ void Sound::fx_program(uint32_t program, uint32_t output_set)
             dsp_.load(registers, Dsp::RING_LEAST << (entry[0x20] & 3));
         }
     }
-    size = fx_outputs_.bytes;
+    size = outputs.bytes;
     table = size >= 20 && output_set < read32(fob + 12)
                 ? within(fob, size, 0x10, output_set + 1, 4)
                 : nullptr;
@@ -1627,11 +1763,13 @@ void Sound::fx_output_gains(uint32_t i)
  * build, no place moves a send */
 void Sound::qsound_place(uint32_t channel, uint32_t place)
 {
-    const uint8_t *table = memory_ + QSOUND_TABLE;
+    uint32_t whole = 512, named = 8;
+    const uint8_t *table = span(QSOUND_TABLE, whole);
+    const uint8_t *name = span(0x20, named);
 
     if (!(place & 0x80) || channel >= QSOUND_CHANNELS ||
-        driver_bytes_ < QSOUND_TABLE + 512 ||
-        memcmp(memory_ + 0x20, "\x01\x01\x38\x00 GM ", 8) != 0) {
+        driver_bytes_ < QSOUND_TABLE + 512 || whole < 512 || named < 8 ||
+        memcmp(name, "\x01\x01\x38\x00 GM ", 8) != 0) {
         return;
     }
     for (uint32_t mix = 0; mix < QSOUND_MIXES; mix++) {

@@ -1,3 +1,4 @@
+import ast
 import os
 import struct
 import subprocess
@@ -9,16 +10,17 @@ from support import MODULE, GAME_TREE, tree
 from test_link import A_OBJ
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTSIDE = "config/: not found; run tools from the repository's root"
+OUTSIDE = "config/jp/: not found; run tools from the repository's root"
 # each tool with a command line, by name: the shortest command line it takes, which without its last word lacks an
 # argument the tool requires, and the problem that command line fails with in an empty directory. The command line is
 # empty for a tool that requires no argument
 TOOLS = {
     'align': (['P', '32', 'in.src', 'out.src'], 'in.src: No such file or directory'),
+    'asms': (['a.c'], 'a.c: No such file or directory'),
     'census': ([], OUTSIDE),
-    'content': (['build/gen/img/STG01.BIN', 'out.c'], 'config/stg01/splits.txt: No such file or directory'),
+    'content': (['build/gen/img/STG01.BIN', 'out.c'], 'config/jp/stg01/splits.txt: No such file or directory'),
     'data': (['build/gen/img/STG01.BIN', 'gen/stg01/d_0c900000.c', 'out.c'],
-             'config/stg01/splits.txt: No such file or directory'),
+             'config/jp/stg01/splits.txt: No such file or directory'),
     'deps': (['build/deps.mk'], OUTSIDE),
     'disc': (['disc.gdi', 'manifest.txt', 'disc'], OUTSIDE),
     'floats': (['--assembly', 'a.src'], 'a.src: No such file or directory'),
@@ -29,11 +31,12 @@ TOOLS = {
     'ld': (['link.txt', 'out'], 'link.txt: No such file or directory'),
     'link': (['build/src/main.obj'], 'build/src/main.obj: no such object'),
     'order': (['spec.txt', 'out'], 'spec.txt: No such file or directory'),
-    'offsets': (['src/main.c'], "offsets/src/main.txt: missing; it records where src/main.c's data sits in the "
+    'offsets': (['src/main.c'], "offsets/jp/src/main.txt: missing; it records where src/main.c's data sits in the "
                                 'original. make offsets writes it on x86 Linux; a renamed source takes a git mv; see '
                                 'TOOLCHAIN.md#stub-and-full-builds'),
     'progress': (['--patched', '--grafted', '--inline'], OUTSIDE),
     'publish': (['spec.txt', 'out', 'manifest.txt'], 'spec.txt: No such file or directory'),
+    'regions': (['--view', 'jp', 'src/main.c'], 'config/regions.txt: No such file or directory'),
     'relink': (['stg01'], OUTSIDE),
     'spec': (['spec.txt'], OUTSIDE),
     'splice': (['--check'], OUTSIDE),
@@ -41,6 +44,7 @@ TOOLS = {
     'tags': (['src/main.c'], OUTSIDE),
     'vendor': (['--check'], 'tools/SHA256SUMS: No such file or directory'),
     'verify': (['--abi=-ml', 'spec.txt', 'link'], 'spec.txt: No such file or directory'),
+    'windows': ([], 'src/: not found (run from repository root)\nwindows: modules/: not found (run from repository root)'),
 }
 # command lines argparse takes and the tool's own check refuses: each lacks an argument the check requires, or
 # holds one it rules out
@@ -117,7 +121,12 @@ def run(tool, *args, files=None, env=None):
 
 class Contract(unittest.TestCase):
     def test_covers_every_tool_with_a_command_line(self):
-        found = {path.stem for path in (ROOT / 'tools').glob('*.py') if "__name__ == '__main__'" in path.read_text()}
+        # a tool with a command line runs it from an if at its top level that tests __name__ == '__main__', in either
+        # quotes
+        guard = ast.dump(ast.parse("__name__ == '__main__'", mode='eval').body)
+        found = {path.stem for path in (ROOT / 'tools').glob('*.py')
+                 if any(isinstance(node, ast.If) and ast.dump(node.test) == guard
+                        for node in ast.parse(path.read_text()).body)}
         self.assertEqual(found, set(TOOLS))
 
     def test_prints_its_help_for_h(self):

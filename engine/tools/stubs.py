@@ -20,7 +20,8 @@ engine/native/stubs.txt allows each such name. A row is
     NAME  KIND  HOST  REASON
 
 HOST is linux, windows, psp or ps2, the host whose objects need the name, or *
-for all. REASON says what the name is on the console, what of the game needs
+for all. A psp row speaks for the PS2 too, whose objects are the PSP's with
+its own; psp-alone speaks for the PSP and not the PS2. REASON says what the name is on the console, what of the game needs
 it, and what the game makes of the stub. KIND is what stubs.py writes, and
 whether the PC needs more:
 
@@ -78,7 +79,7 @@ from coff import calls
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 from config import Config, imports  # noqa: E402
-from images import FIRST, images  # noqa: E402
+from images import FIRST, home, images  # noqa: E402
 from memory import LOADER_H, WORK, contract, macros, physical  # noqa: E402
 from tables import NAME, named  # noqa: E402
 from tables import rows as table_rows  # noqa: E402
@@ -92,6 +93,8 @@ FUNCTION, ZEROS, ADDRESS, ENGINE, UNSUPPORTED = KINDS = ('function', 'zeros', 'a
 FITS = {FUNCTION: {FUNCTION}, ZEROS: {ZEROS}, ADDRESS: {ADDRESS}, ENGINE: {FUNCTION}, UNSUPPORTED: {FUNCTION, ZEROS}}
 HOSTS = ('linux', 'windows', 'psp', 'ps2')
 EVERY = '*'
+# the PSP's alone, where a psp row would speak for the PS2 too
+PSP_ALONE = 'psp-alone'
 # a row's kind and host, and its path:line
 Row = namedtuple('Row', 'kind host where')
 # the host's C library, whose definitions the slice links to by name
@@ -113,9 +116,9 @@ HEAP_ALIGNMENT = 32
 LINKER = {'__executable_start', 'etext', 'edata', 'end', '__data_start', '_end',
           '_GLOBAL_OFFSET_TABLE_', 'syCacheICI_P2_'}
 # the names the PSP's link script and its start files define, and the
-# console's RAM, which psplink.py's assembly does
+# console's RAM and the link's mark, which psplink.py's assembly does
 PSP_LINKER = {'_gp', '__lib_ent_top', '__lib_ent_bottom', '__lib_stub_top', '__lib_stub_bottom', '__dso_handle',
-              'console_ram', 'console_registers', 'console_queues'}
+              'console_ram', 'console_registers', 'console_queues', 'psp_build_mark'}
 
 
 def rows(path, host):
@@ -131,9 +134,10 @@ def rows(path, host):
         name, kind, given = fields[:3]
         if kind not in KINDS:
             fail(f'{where}: {kind}: not a kind, one of {", ".join(KINDS)}')
-        if given != EVERY and given not in HOSTS:
-            fail(f'{where}: {given}: not a host, {EVERY} or one of {", ".join(HOSTS)}')
-        speaks = HOSTS if given == EVERY else ('psp', 'ps2') if given == 'psp' else (given,)
+        if given != EVERY and given != PSP_ALONE and given not in HOSTS:
+            fail(f'{where}: {given}: not a host, {EVERY}, {PSP_ALONE} or one of {", ".join(HOSTS)}')
+        speaks = (HOSTS if given == EVERY else ('psp', 'ps2') if given == 'psp'
+                  else ('psp',) if given == PSP_ALONE else (given,))
         for other in speaks:
             if (name, other) in seen:
                 fail(f'{where}: {name} has a row already, at {seen[name, other]}')
@@ -147,7 +151,7 @@ def heap_place():
     """heap_arena's address and room: twice the room 1ST_READ.BIN's tables
     give it, to the next name they place, ending at MODULE_AREA in the view
     they give it"""
-    places = {name: address for address, name in named(FIRST / 'symbols.txt')}
+    places = {name: address for address, name in named(home(FIRST) / 'symbols.txt')}
     at = places[HEAP]
     room = 2 * (min(address for address in places.values() if address > at) - at)
     return at - physical(at) + ((macros(LOADER_H)['MODULE_AREA'] - room) & ~(HEAP_ALIGNMENT - 1)), room
@@ -156,7 +160,7 @@ def heap_place():
 def rooms(names):
     """the bytes 1ST_READ.BIN's tables leave each of names they place: to
     the next name's address, a whole number of ZEROS_ALIGNMENT"""
-    places = {name: address for address, name in named(FIRST / 'symbols.txt')}
+    places = {name: address for address, name in named(home(FIRST) / 'symbols.txt')}
     starts = sorted(set(places.values()))
     found = {}
     for name in names:

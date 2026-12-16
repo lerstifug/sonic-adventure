@@ -812,10 +812,11 @@ class Marks(unittest.TestCase):
             pace = Path(d, 'src/system/pace.c').read_text(errors='surrogateescape')
             self.assertIn('#include "sa_pc.h"', pace)
             self.assertNotIn('SA_DC_ENGINE', pace)
-            # the copy holds each source, and nothing a source doesn't stand for
+            # the copy holds each source the build's region takes, and nothing a source doesn't stand for
             self.assertEqual({path.relative_to(d).as_posix() for root in marks.ROOTS
                               for path in Path(d, root).rglob('*.[ch]')},
-                             {path.as_posix() for root in marks.ROOTS for path in Path(root).rglob('*.[ch]')})
+                             {path.as_posix() for root in marks.ROOTS for path in Path(root).rglob('*.[ch]')}
+                             - marks.elsewhere())
 
     def test_the_narrow_tree_keeps_the_games_heap_and_names_console_ram_as_the_sources_stand(self):
         # a host of 4-byte pointers takes the hooks and none of what a wider host's records need, and each address
@@ -942,6 +943,31 @@ class Marks(unittest.TestCase):
             self.assertEqual(sorted(path.relative_to('out').as_posix() for path in Path('out').rglob('*')
                                     if path.is_file()), ['other.h', 'overlaid.txt', 'src/a.c', 'src/old/a.o'])
 
+    def test_the_tree_ends_where_its_copy_and_its_sources_hold_one_another(self):
+        # a copy written over the sources, or among them, would rewrite them in place or take a source for a stale
+        # copy, so the pass refuses it before it writes or removes a file: the checkout itself, a directory under
+        # one of the roots, a root of the copy that links to the sources', and a directory above the checkout whose
+        # roots hold it
+        for checkout, dest in (('.', '.'), ('.', 'src'), ('.', 'modules/m/out'), ('.', 'linked'), ('src', '..')):
+            with self.subTest(dest=dest), tempfile.TemporaryDirectory() as d, tables():
+                Path(d, checkout, 'src').mkdir(parents=True)
+                Path(d, checkout, 'modules/m/out').mkdir(parents=True)
+                Path(d, checkout, 'src/a.c').write_text('int a;\n')
+                Path(d, checkout, 'modules/m/b.h').write_text('int b;\n')
+                Path(d, checkout, 'linked').mkdir()
+                Path(d, checkout, 'linked/src').symlink_to('../src')
+                before = {path: path.read_bytes() for path in Path(d).rglob('*') if path.is_file()}
+                with inside(Path(d, checkout)), self.assertRaises(SystemExit) as failed:
+                    tree(dest)
+                self.assertIn(f'{dest}: ', str(failed.exception))
+                self.assertEqual({path: path.read_bytes() for path in Path(d).rglob('*') if path.is_file()}, before)
+        # a copy beside the sources is the pass's own
+        with tempfile.TemporaryDirectory() as d, inside(d), tables():
+            Path('src').mkdir()
+            Path('src/a.c').write_text('int a;\n')
+            tree('out')
+            self.assertEqual(Path('out/src/a.c').read_text(), 'int a;\n')
+
     def test_the_tree_ends_where_a_source_names_the_dreamcasts_backend_another_way(self):
         for text, passes in (('#include "sa_dc.h"\nf(SA_DC_ENGINE);\n', True), ('/* sa_dc.h gives it */\n', True),
                              ('#include <sa_dc.h>\n', False), ('#include "../include/sa_dc.h"\n', False)):
@@ -1057,7 +1083,7 @@ class Marks(unittest.TestCase):
     def test_each_site_names_text_its_source_holds(self):
         # tree() ends the build at a site whose source holds its text another count of times than the site gives
         for path, pairs in marks.SITES.items():
-            text = (ROOT / path).read_text(errors='surrogateescape')
+            text = marks.text_of(ROOT / path)
             for old, new, *count in pairs:
                 with self.subTest(path=path, old=old.splitlines()[0]):
                     self.assertEqual(text.count(old), *count or (1,))
@@ -1079,7 +1105,7 @@ class Marks(unittest.TestCase):
         self.assertEqual(bodies, host)
 
     def test_the_land_tasks_load_and_releases_reach_the_adapter(self):
-        text = (ROOT / 'src/collision/world.c').read_text()
+        text = marks.text_of(ROOT / 'src/collision/world.c')
         for old, new, *_ in marks.SITES['src/collision/world.c']:
             text = text.replace(old, new)
         # the task's own load, once the land is read, and each of its two
@@ -1150,7 +1176,7 @@ class Marks(unittest.TestCase):
         # so a source that changes a guard's first line of code fails here, before the slice builds
         for path in marks.CONSOLE:
             with self.subTest(path):
-                text = (ROOT / path).read_text(errors='surrogateescape')
+                text = marks.text_of(ROOT / path)
                 self.assertEqual(marks.console(path, text).count('#if 0\n'),
                                  text.count('#if 0\n') + sum(marks.CONSOLE[path].values()))
 
@@ -1812,6 +1838,13 @@ class Stubs(unittest.TestCase):
             self.write(table, windows)
         self.assertRegex(str(failed.exception), r'sa1_errno: .*no row')
 
+    def test_a_psp_row_speaks_for_the_ps2_and_a_psp_alone_row_does_not(self):
+        with tempfile.TemporaryDirectory() as d:
+            table = Path(d, 'stubs.txt')
+            table.write_text('shared  engine  psp  both\nown  engine  psp-alone  the PSP alone\n')
+            self.assertEqual(set(stubs.rows(table, 'psp')), {'shared', 'own'})
+            self.assertEqual(set(stubs.rows(table, 'ps2')), {'shared'})
+
     def test_a_row_out_of_its_form_ends_the_build(self):
         for row, problem in (('syHwInit  function  *', 'not a row: NAME KIND HOST REASON'),
                              ('syHwInit  code  *  x', 'code: not a kind'),
@@ -1845,7 +1878,7 @@ class Programs(unittest.TestCase):
 
     def keep(self, rest, *sources, first='', rows='', live=None, explore=False):
         """each program's kept names, the rest's object given rest's C. first and rows are the rows of
-        config/1st_read/imports.txt and of config/imports.txt, and live the images the memory contract lets each
+        config/jp/1st_read/imports.txt and of config/imports.txt, and live the images the memory contract lets each
         program take names from: none, where it names none, and every program for the rest"""
         with tempfile.TemporaryDirectory() as d:
             names = []
@@ -1855,8 +1888,8 @@ class Programs(unittest.TestCase):
                 names.append(f'p{i}')
             Path(d, 'rest.c').write_text(rest)
             subprocess.run([*self.cc, '-c', '-o', f'{d}/rest.o', f'{d}/rest.c'], check=True)
-            Path(d, 'config/1st_read').mkdir(parents=True)
-            Path(d, 'config/1st_read/imports.txt').write_text(first)
+            Path(d, 'config/jp/1st_read').mkdir(parents=True)
+            Path(d, 'config/jp/1st_read/imports.txt').write_text(first)
             Path(d, 'config/imports.txt').write_text(rows)
             argv = ['programs.py', *(['--explore'] if explore else []), d, *names, '--', f'{d}/rest.o']
             with mock.patch.object(sys, 'argv', argv), mock.patch.object(programs, 'ROOT', Path(d)), \
@@ -1983,6 +2016,8 @@ class Coff(unittest.TestCase):
 class Census(unittest.TestCase):
     def census(self, files):
         """census.py's lines for a tree of files, whose compiler says nothing of any"""
+        # the tool gives its compiler the build's region, which the tree's table of regions numbers
+        files = {'config/regions.txt': (ROOT / 'config/regions.txt').read_text(), **files}
         with tempfile.TemporaryDirectory() as d:
             for path, text in files.items():
                 Path(d, path).parent.mkdir(parents=True, exist_ok=True)
@@ -2677,7 +2712,9 @@ sa_result sa_storage_write(sa_engine *of, const char *name, const void *data, ui
         failing--;
         return SA_ERR_IO;
     }
-    out = fopen(name, "wb");
+    if (!(out = fopen(name, "wb"))) {
+        return SA_ERR_IO;
+    }
     fwrite(data, 1, bytes, out);
     fclose(out);
     return SA_OK;
@@ -3010,6 +3047,18 @@ class Card(unittest.TestCase):
         root = (b'\x55' * 16).ljust(0x40, b'\0') + layout
         self.assertEqual(made[ROOT_BLOCK * BLOCK:], root.ljust(BLOCK, b'\0'))
         self.assertIn('file NEW_FILE 2', self.run_card())
+
+    def test_a_card_not_there_that_cant_be_written_is_no_card(self):
+        # its directory is missing, so neither storage nor the C library can write it. no card mounts, and a save
+        # finds the drive empty, where a mount would have taken saves that no file kept
+        path = Path(self.built.name, 'missing', 'card.bin')
+        for tool in (self.tool, self.stored, self.windows, self.windows_stored):
+            with self.subTest(tool=tool.name):
+                ran = subprocess.run([tool, path, 'save', 'NEW_FILE', '2', '7'], capture_output=True, text=True)
+                said = ran.stdout.splitlines()
+                self.assertEqual((ran.returncode, said[:2], said[-1]), (0, ['before 0', 'after 0'], 'saved -255'))
+                self.assertEqual(ran.stderr, f"sa1: a new card at {path}\nsa1: can't write the card at {path}\n")
+                self.assertFalse(path.parent.exists())
 
     def test_a_file_without_a_formatted_card_is_refused(self):
         for image in (bytes(256 * BLOCK), b'', card_image()[:-1], card_image() + b'\0'):

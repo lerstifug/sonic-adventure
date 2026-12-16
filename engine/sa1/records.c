@@ -713,7 +713,7 @@ static void models_forget(void);
 static uint32_t texture_named(const NJS_TEXLIST *list, uint32_t index,
                               const char *name)
 {
-    uint64_t key = texture_key(list, index);
+    uint64_t key;
     uint32_t attr;
     uint32_t id;
 
@@ -722,6 +722,7 @@ static uint32_t texture_named(const NJS_TEXLIST *list, uint32_t index,
         return walk_texture(list, index);
     }
 #endif
+    key = texture_key(list, index);
     if (key == 0) {
         return SA_CAP_NONE;
     }
@@ -960,17 +961,22 @@ static uint8_t filter_of(uint32_t tsp)
 enum alpha_mode { ALPHA_OWN, ALPHA_CONSTANT, ALPHA_OFFSET };
 
 /* a translucent meshset's alpha byte, as the Dreamcast's point_alpha gives it.
- * ALPHA_CONSTANT puts the constant's alpha in the material's place.
- * ALPHA_OFFSET adds the two, held to 0 to 1. the value times 255 rounds toward
- * zero, as FTRC does, and keeps its low byte. a constant alpha of -0.5 goes as
- * 0x81 */
+ * ALPHA_CONSTANT puts the constant's alpha in the material's place. in the
+ * Ninja forms, where ninja is nonzero, it holds it to 0 to 1 first, and a NaN
+ * to 0. ALPHA_OFFSET adds the two, held to 0 to 1. the value times 255 rounds
+ * toward zero, as FTRC does, and keeps its low byte. a constant alpha of -0.5
+ * goes as 0x81, and as 0 in the forms */
 static uint32_t point_alpha(uint32_t alpha, enum alpha_mode mode,
-                            float constant)
+                            float constant, int ninja)
 {
     float value = (float)((double)alpha * (double)INV_255);
 
     if (mode == ALPHA_CONSTANT) {
         value = constant;
+        if (ninja) {
+            value = value > 0.0F ? value : 0.0F;
+            value = value < 1.0F ? value : 1.0F;
+        }
     } else if (mode == ALPHA_OFFSET) {
         value += constant;
         if (value > 1.0F) {
@@ -983,11 +989,14 @@ static uint32_t point_alpha(uint32_t alpha, enum alpha_mode mode,
     return (uint32_t)sa_ftrc((float)((double)value * 255.0)) & 0xff;
 }
 
+/* value of 1 as 0 to 255, rounded down: past 0 and short of 255 the
+ * conversion's truncation is floor's, and either side holds to its end, so
+ * no call of the C library's floor is made, four a color */
 static uint32_t channel(double value)
 {
-    double scaled = floor(value * 255.0);
+    double scaled = value * 255.0;
 
-    return scaled < 0.0 ? 0 : scaled > 255.0 ? 255 : (uint32_t)scaled;
+    return !(scaled > 0.0) ? 0 : scaled >= 255.0 ? 255 : (uint32_t)scaled;
 }
 
 static uint32_t argb(double a, double r, double g, double b)
@@ -1025,23 +1034,38 @@ static void to_world(float world[12])
     }
 }
 
+/* whether count words at a and b are the same: the game's palettes each
+ * picture and Ninja's view each draw, where the C library's memcmp went a
+ * byte at a time and took the PS2 near a millisecond a picture. the build
+ * reads a type through another (-fno-strict-aliasing) */
+static int same_words(const uint32_t *a, const uint32_t *b, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (a[i] != b[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* the palettes as they stand, for the picture about to open or the draw about
  * to be made. where they changed since the last version given, they get a new
  * version. either way palettes_words then holds the last version given. the
  * adapter keeps only the last, so a value held before gets a new version too */
 static void snap_palettes(void)
 {
-    static uint32_t last[sizeof palettes_words / 4];
-
     _Static_assert(sizeof palettes_words == sizeof sa1_live_colors,
                    "the capture's palettes aren't the layer's");
-    memcpy(palettes_words, sa1_live_colors, sizeof palettes_words);
-    if (palettes_id < 0 || memcmp(last, palettes_words, sizeof last) != 0) {
+    /* palettes_words holds the last version given, which they're tested
+     * by: 24 KB a picture */
+    if (palettes_id < 0 ||
+        !same_words(palettes_words, (const uint32_t *)sa1_live_colors,
+                    sizeof palettes_words / 4)) {
         uint32_t id = (uint32_t)++palettes_id;
         /* sa_cap_palettes' head and id, which its words follow */
         uint8_t record[offsetof(sa_cap_palettes, words)];
 
-        memcpy(last, palettes_words, sizeof last);
+        memcpy(palettes_words, sa1_live_colors, sizeof palettes_words);
         memcpy(record + offsetof(sa_cap_palettes, palettes), &id, sizeof id);
         emit(SA_CAP_PALETTES, record, sizeof record, palettes_words,
              sizeof palettes_words);
@@ -1141,12 +1165,60 @@ static sa_view view_now(void)
  * draw on the screen needs no view of its own, and then takes SA_VIEWS. a
  * view counts each draw it places, so a caller asks once nothing else can
  * lose its draw */
+/* a float's bits */
+static inline uint32_t view_word(float f)
+{
+    uint32_t u;
+
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+/* whether view is Ninja's view now, word by word as view_now would make
+ * it, without making it: each word's difference gathered, and one test of
+ * them all, as most draws are under the view the last found, whose every
+ * word the test reads anyway */
+static inline int view_now_is(const sa_view *view)
+{
+    const uint32_t *v = (const uint32_t *)_nj_view_matrix_;
+    const uint32_t *w = (const uint32_t *)view;
+    uint32_t apart = 0;
+
+    for (int j = 0; j < 3; j++) {
+        apart |= (w[4 * j] ^ v[j]) | (w[4 * j + 1] ^ v[4 + j]) | (w[4 * j + 2] ^ v[8 + j]) |
+                 (w[4 * j + 3] ^ v[12 + j]);
+    }
+    apart |= (w[12] ^ view_word(sa1_screen.scale_x)) | (w[13] ^ view_word(sa1_screen.scale_y)) |
+             (w[14] ^ view_word(sa1_screen.cx)) | (w[15] ^ view_word(sa1_screen.cy)) |
+             (w[16] ^ view_word(sa1_screen.near_clip)) | (w[17] ^ view_word(_nj_far_clip_));
+    return apart == 0;
+}
+
 static uint8_t view_id(int placed)
 {
-    sa_view now = view_now();
+    sa_view now;
     uint32_t id = view_count;
+    /* the view the last call found, which most draws are under too: a
+     * picture's views differ each from each, so the one that matches is
+     * the one the search below would find */
+    static uint32_t last_found;
 
-    while (id > 0 && memcmp(&views[id - 1], &now, sizeof now) != 0) {
+    _Static_assert(offsetof(sa_view, focal) == 12 * 4 && offsetof(sa_view, far_z) == 17 * 4 && sizeof(sa_view) == 18 * 4,
+                   "view_now_is reads a view as its words");
+    if (last_found > 0 && last_found <= id && view_now_is(&views[last_found - 1])) {
+        views_placed[last_found - 1] += placed != 0;
+        return (uint8_t)last_found;
+    }
+    if (id > 0 && view_now_is(&views[id - 1])) {
+        views_placed[id - 1] += placed != 0;
+        last_found = id;
+        return (uint8_t)id;
+    }
+    now = view_now();
+
+    _Static_assert(sizeof now % 4 == 0, "a view is whole words");
+    while (id > 0 && !same_words((const uint32_t *)&views[id - 1],
+                                 (const uint32_t *)&now, sizeof now / 4)) {
         id--;
     }
     if (id == 0) {
@@ -1161,6 +1233,7 @@ static uint8_t view_id(int placed)
         emit(SA_REC_VIEW, &given, sizeof given, NULL, 0);
     }
     views_placed[id - 1] += placed != 0;
+    last_found = id;
     return (uint8_t)id;
 }
 
@@ -1243,7 +1316,7 @@ static void begin_picture(void)
     names_held = 0;
     view_count = 0;
 #ifdef SA_SMALL
-    walk_open = psp_picture_open();
+    walk_open = psp_picture_open(port_draw_aspect != 1.0F);
 #endif
 }
 
@@ -1636,7 +1709,7 @@ static sa_cap_material material_as_drawn(const NJS_MATERIAL *own_material,
     out.specular = own_material->specular.color;
     out.flags = (uint16_t)bits;
     out.alpha = (uint8_t)point_alpha((diffuse >> 24) & 0xff, alpha_mode,
-                                     state->material.a);
+                                     state->material.a, ninja);
     out.filter = filter_of(drawn);
     out.src = (uint8_t)((drawn & TSP_SRC) >> TSP_SRC_SHIFT);
     out.dst = (uint8_t)((drawn & TSP_DST) >> TSP_DST_SHIFT);
@@ -1870,9 +1943,34 @@ static void parts_settle(int kept)
 static uint32_t walk_lost;
 #include "sa1/walk.h"
 #ifdef _EE
+/* the walk's slots that hold a texture, for the log (engine/ps2/main.c) */
+uint32_t sa1_walk_textures_held(void)
+{
+    uint32_t n = 0;
+
+    for (uint32_t slot = 0; slot < WALK_TEXTURES; slot++) {
+        n += walk_textures[slot].made != 0;
+    }
+    return n;
+}
+#endif
+#ifndef _EE
+/* native.h's: the PSP makes a PVM's texture as the game loads it */
+void sa1_texture_chunk(uint32_t texaddr, const void *pvrt)
+{
+    if (recording) {
+        walk_texture_chunk(texaddr, pvrt);
+    }
+}
+#endif
+#ifdef _EE
 /* the PS2's own model path, in the walk's place where the settings' models
  * 1 asks (engine/ps2/main.c) */
 extern int ps2_models;
+/* TEMPORARY: the settings' skip 1 leaves out the land's models, while the
+ * land draws them (src/collision/world.c), and skip 2 every model, to time
+ * what drawing them costs */
+extern int ps2_skip, sa1_land_drawing;
 #include "sa1/models.h"
 #endif
 #endif
@@ -1896,6 +1994,11 @@ void sa1_record_model(const NJS_MODEL *model, uint8_t mode,
      * that keeps a scene still places its instance by the record, and the
      * PSP's keeps none */
     if (flags & SA_DRAW_OUT) {
+        return;
+    }
+#endif
+#ifdef _EE
+    if (ps2_skip == 2 || (ps2_skip == 1 && sa1_land_drawing)) {
         return;
     }
 #endif
@@ -3013,6 +3116,118 @@ void sa1_player_trace(void)
         fprintf(stderr, "sa1: at vsync %lu the player stands at %d %d %d\n", native_vsyncs, (int)at[0], (int)at[1],
                 (int)at[2]);
     }
+}
+
+/* the first player's angles and place in their bits, the random numbers'
+ * state and the demo's playback's sample, at each vsync of play: trace 2's
+ * line, where two runs of a demo find the first vsync they part
+ * (engine/ps2/main.c) */
+void sa1_player_bits(void)
+{
+    enum { ANGLES = 8 + 12, PLACE = 8 + 12 + 12 };
+    struct task *player_get_task(Uint8 player) __attribute__((weak));
+    extern unsigned long _rnext;
+    extern uint32_t recording_next;
+    const struct task *task = player_get_task ? player_get_task(0) : NULL;
+
+    if (task && task->work) {
+        uint32_t w[6];
+
+        memcpy(w, (const char *)task->work + ANGLES, sizeof w);
+        fprintf(stderr, "sa1: bits %lu %x %x %x %08x %08x %08x %08lx %08x\n", native_vsyncs, (unsigned)w[0],
+                (unsigned)w[1], (unsigned)w[2], (unsigned)w[3], (unsigned)w[4], (unsigned)w[5], _rnext & 0xffffffffUL,
+                (unsigned)recording_next);
+    }
+}
+
+/* the first player put at a spot, for a runner's script of keys that looks
+ * at a place no tape reaches (engine/native/pads.c) */
+void sa1_player_place(const float at[3])
+{
+    enum { PLACE = 8 + 12 + 12 };
+    struct task *player_get_task(Uint8 player) __attribute__((weak));
+    const struct task *task = player_get_task ? player_get_task(0) : NULL;
+
+    if (task && task->work) {
+        memcpy((char *)task->work + PLACE, at, 3 * sizeof *at);
+        fprintf(stderr, "sa1: at vsync %lu the player is put at %d %d %d\n", native_vsyncs, (int)at[0], (int)at[1],
+                (int)at[2]);
+    }
+}
+
+/* the first player hurt as a check of the game's hurts it, the PLAYER_HURT
+ * bit (0x4) of its work's flags at offset 4, for a runner's script of keys
+ * that looks at a hurt, or at a death where the player holds no rings */
+void sa1_player_hurt(void)
+{
+    enum { FLAGS = 4, PLAYER_HURT = 0x4 };
+    struct task *player_get_task(Uint8 player) __attribute__((weak));
+    const struct task *task = player_get_task ? player_get_task(0) : NULL;
+
+    if (task && task->work) {
+        int16_t flags;
+
+        memcpy(&flags, (const char *)task->work + FLAGS, sizeof flags);
+        flags |= PLAYER_HURT;
+        memcpy((char *)task->work + FLAGS, &flags, sizeof flags);
+        fprintf(stderr, "sa1: at vsync %lu the player is hurt\n", native_vsyncs);
+    }
+}
+
+/* begin section of character's story as the SEQ EDITOR's section page
+ * does, from the save the card holds: the record's seq -1 and its section,
+ * the section's entrance and its stage and act. story_set_next_stage then
+ * takes the record's stage and act, as after the summary screen. the
+ * section's script plays its events as the act begins. the settings' story
+ * line asks for it, and the opening ends into it */
+void sa1_story_begin(int character, int section)
+{
+    /* struct story_section (src/progress/story.h), whose pointer is 8
+     * bytes on a 64-bit host */
+    struct section_head {
+        void *script;
+        uint8_t stage;
+        uint8_t act;
+        int16_t entrance;
+        char name[32];
+    };
+    enum { SEQ = 2, SECTION = 4, ENTRANCE = 6, STAGE_ACT = 8 };
+    extern char *player_record;
+    void story_enable(void);
+    void set_character(int16_t);
+    void story_set_character(int);
+    void story_set_next_stage(int);
+    void *story_get_table(int);
+    int story_get_length(int);
+    void save_load(void);
+    const struct section_head *head;
+    int16_t seq = -1, number = (int16_t)section, entrance;
+    uint16_t stage_act;
+
+    /* Eggman (1) and Tikal (4) have no story: the game's motion loader spins
+     * forever for them */
+    if (character < 0 || character > 7 || character == 1 || character == 4) {
+        fprintf(stderr, "sa1: character %d has no story\n", character);
+        return;
+    }
+    save_load();
+    story_enable();
+    set_character((int16_t)character);
+    story_set_character(character);
+    if (!player_record || section < 0 || section >= story_get_length(character)) {
+        fprintf(stderr, "sa1: character %d's story has no section %d\n", character, section);
+        return;
+    }
+    head = (const struct section_head *)story_get_table(character) + section;
+    entrance = head->entrance;
+    stage_act = (uint16_t)(head->stage << 8 | head->act);
+    memcpy(player_record + SEQ, &seq, 2);
+    memcpy(player_record + SECTION, &number, 2);
+    memcpy(player_record + ENTRANCE, &entrance, 2);
+    memcpy(player_record + STAGE_ACT, &stage_act, 2);
+    story_set_next_stage(section);
+    fprintf(stderr, "sa1: character %d's story begins at section %d, stage %d act %d\n", character, section,
+            head->stage, head->act);
 }
 
 void sa1_names_report(void)

@@ -25,6 +25,7 @@
 #include "system/task.h"
 #include "system/util.h"
 
+#if REGION <= REGION_JAPAN
 #define TEXT_1_LENGTH 10
 #define TEXT_2_LENGTH 8
 #define TEXT_3_LENGTH 8
@@ -41,6 +42,7 @@
 #define TEXT_14_LENGTH 7
 #include "enemy/spina/text.inc"
 
+#endif
 enum spina_mode {
     SPINA_INIT = 0,
     SPINA_FLY = 1,
@@ -90,12 +92,18 @@ enum spina_angle {
 
 static void spina_draw(struct task *task);
 
+#if REGION <= REGION_JAPAN
 static NJS_TEXNAME supi_supi_textures[14] = {
     {TEXT_1, 0, 0},  {TEXT_2, 0, 0},  {TEXT_3, 0, 0},  {TEXT_4, 0, 0},
     {TEXT_5, 0, 0},  {TEXT_6, 0, 0},  {TEXT_7, 0, 0},  {TEXT_8, 0, 0},
     {TEXT_9, 0, 0},  {TEXT_10, 0, 0}, {TEXT_11, 0, 0}, {TEXT_12, 0, 0},
     {TEXT_13, 0, 0}, {TEXT_14, 0, 0},
 };
+#else
+static NJS_TEXNAME supi_supi_textures[14] = {
+#include "enemy/spina/supi_supi_textures.inc"
+};
+#endif
 NJS_TEXLIST supi_supi_texlist = {
 #include "enemy/spina/supi_supi_texlist.inc"
 };
@@ -500,6 +508,24 @@ static void spina_draw(struct task *task)
 {
     struct task_work *work = task->work;
     struct lockon_target *record = LOCKON_TARGET(task);
+#ifdef NONMATCHING
+    /* spina_draw_spinning turns the tilts and the bob ahead of its draw,
+     * and the blade after it, on a frame's first step alone. the second
+     * picture's pass draws them halfway: the tilts and the bob half a turn
+     * on from the first picture's, and the blade half a turn back from the
+     * frame's last. they go back after the draw */
+    Angle tilt_z = record->angles[SPINA_TILT_Z];
+    Angle tilt_x = record->angles[SPINA_TILT_X];
+    Angle bob = record->angles[SPINA_BOB];
+    Angle phase = record->phase;
+
+    if (frame_redrawing) {
+        record->angles[SPINA_TILT_Z] += 0x340 / 2;
+        record->angles[SPINA_TILT_X] += 0x240 / 2;
+        record->angles[SPINA_BOB] += 0x300 / 2;
+        record->phase -= 0x3000 / 2;
+    }
+#endif
 
     njSetTexture(&supi_supi_texlist);
     njPushMatrix(NULL);
@@ -518,6 +544,10 @@ static void spina_draw(struct task *task)
     draw_model(&spina_blade_model);
     njPopMatrix(1);
 #ifdef NONMATCHING
+    record->angles[SPINA_TILT_Z] = tilt_z;
+    record->angles[SPINA_TILT_X] = tilt_x;
+    record->angles[SPINA_BOB] = bob;
+    record->phase = phase;
     /* spina_c_fly draws the sparks on step 0 alone, so the second picture's
      * pass draws them here. the pass keeps rand()'s state */
     if (frame_redrawing && task->step == spina_c_step &&

@@ -63,7 +63,7 @@ endif
 # dc's take them (config/gcc.mk): a program's link then leaves out what
 # nothing of the program reaches. summary.c's entries take the section the
 # memory contract names for them
-PSP_CFLAGS = -std=gnu89 -ffreestanding -nostdinc -isystem $(PSP_GCC_INCLUDE) -DNONMATCHING -DSA_SMALL \
+PSP_CFLAGS = -std=gnu89 -ffreestanding -nostdinc -isystem $(PSP_GCC_INCLUDE) -DNONMATCHING $(REGION_CPP) -DSA_SMALL \
 	-include engine/psp/prelude.h $(PSP_OPT) -G0 -fcommon -fno-strict-aliasing -fno-delete-null-pointer-checks \
 	-fwrapv -ffp-contract=off -fno-builtin -fms-extensions -frounding-math -ffunction-sections $(PSP_SECTIONS) -w
 $(PSP)/obj/events/%.o: PSP_OPT := -Os
@@ -101,7 +101,7 @@ $(PSP)/obj/sdk/ninja/kmglobal_kamui_lib.o: private PSP_DEFS := -DkmSetBackGround
 $(PSP)/obj/sdk/ninja/njDrawPolygon2D.o $(PSP)/obj/sdk/ninja/njDrawLine2D.o \
 $(PSP)/obj/sdk/ninja/njDrawLine3D.o $(PSP)/obj/sdk/ninja/njModelE.o: private PSP_DEFS := -UNONMATCHING
 $(foreach s,$(NATIVE_DOUBLE_FLOAT),$(eval $(PSP)/obj/$s.o: private SDK += -double=float))
-PSP_PASSES := engine/psp/prelude.h engine/psp/psp.h $(NATIVE_PRELUDE) config/compilers.mk $(FLOATS) \
+PSP_PASSES := engine/psp/prelude.h engine/psp/psp.h $(NATIVE_PRELUDE) $(COMPILERS_MK) $(FLOATS) \
 	engine/tools/marks.py $(PSP_NEEDS)
 $(NATIVE_GAME_C:%.c=$(PSP)/obj/%.o): $(PSP)/obj/%.o: $(PSP_TREE)/%.c $(PSP_PASSES)
 	@$(call status,psp,$*.c)
@@ -140,7 +140,7 @@ $(PSP)/obj/engine/psp/%.o: engine/psp/%.c $(PSP_NEEDS)
 # The adapter reads Ninja's models as the game lays them out. The C
 # library's string.h declares a strupr of its own, and ninja.h Ninja's:
 # engine/psp/libc.h reads the header first, under another name for it
-PSP_SA1_CFLAGS := $(PSP_HOST_CFLAGS) -fms-extensions -DNONMATCHING -include engine/psp/libc.h \
+PSP_SA1_CFLAGS := $(PSP_HOST_CFLAGS) -fms-extensions -DNONMATCHING $(REGION_CPP) -include engine/psp/libc.h \
 	-include engine/psp/prelude.h -idirafter sdk/include -Isdk -Isrc -I$(dir $(PL_MPEG)) -DNATIVE_BUILD_IMAGES='"."'
 $(PSP)/obj/engine/sa1/%.o: engine/sa1/%.c $(PSP_NEEDS)
 	@$(call status,psp,$<)
@@ -159,7 +159,7 @@ $(PSP)/asm.o: $(PSP)/asm.c $(PSP_NEEDS)
 	@$(call status,psp,$<)
 	$(Q)$(PSP_CC) $(PSP_HOST_CFLAGS) -O1 -w -MD -MP -c -o $@ $<
 # The build's disc, as native.mk's table of it, which gdfs.c holds a disc to
-$(PSP)/disc.c: SHA256SUMS $(PSP_MK)
+$(PSP)/disc.c: $(CONFIG)/SHA256SUMS $(PSP_MK)
 	@$(call status,sums,$@)
 	$(Q)mkdir -p $(@D)
 	$(Q)awk 'BEGIN { print "#include \"native.h\"\nconst struct native_disc_sum native_disc_sums[] = {" } \
@@ -196,7 +196,7 @@ $(PSP_CXX_OBJ): $(PSP)/obj/%.o: %.cpp $(PSP_NEEDS)
 # A program links alone first, as native.mk's does, and keeps global only the
 # names something else reads, by programs.py's rules
 psp_program_obj = $(filter $(addprefix $(PSP)/obj/,$(patsubst %.c,%.o,$(filter-out src/%,$(filter %.c,$(shell \
-	awk '!/^#/ && NF { print $$1 }' config/$1/splits.txt))))) $(PSP)/obj/gen/$1/%,$(PSP_OBJ))
+	awk '!/^#/ && NF { print $$1 }' $(CONFIG)/$1/splits.txt))))) $(PSP)/obj/gen/$1/%,$(PSP_OBJ))
 PSP_PROGRAM_OBJ := $(foreach s,$(NATIVE_PROGRAMS),$(call psp_program_obj,$s))
 PSP_REST_OBJ := $(filter-out $(PSP_PROGRAM_OBJ),$(PSP_OBJ))
 PSP_MEMORY := $(MEMORY_TOOLS) $(if $(PSP_GOALS),$(call from_tools,__import__("memory").SOURCES))
@@ -204,7 +204,7 @@ $(NATIVE_PROGRAMS:%=$(PSP)/program-%.r): $(PSP)/program-%.r: $(PSP_OBJ) engine/t
 		$(PSP_NEEDS)
 	@$(call status,link,$@)
 	$(Q)PSPDEV=$(PSPDEV) python3 engine/tools/psplink.py partial $@ $* $(call psp_program_obj,$*)
-$(PSP)/programs.c: engine/tools/programs.py config/imports.txt config/1st_read/imports.txt $(PSP_MEMORY) \
+$(PSP)/programs.c: engine/tools/programs.py config/imports.txt $(CONFIG)/1st_read/imports.txt $(PSP_MEMORY) \
 		$(PSP_REST_OBJ) $(NATIVE_PROGRAMS:%=$(PSP)/program-%.r) $(PSP_NEEDS)
 	@$(call status,programs,$@)
 	$(Q)NM=$(PSPDEV)/bin/psp-nm python3 engine/tools/programs.py $(PSP) $(NATIVE_PROGRAMS) -- $(PSP_REST_OBJ)
@@ -220,7 +220,7 @@ PSP_LIBRARIES := $(addprefix $(PSPDEV)/psp/lib/,libc.a libm.a libcglue.a libpthr
 	libpsppower.a libpspdebug.a libpspuser.a libpspsdk.a) $(shell $(PSP_CC) -print-libgcc-file-name 2> /dev/null)
 PSP_MAIN_OBJ := $(PSP_REST_OBJ) $(PSP_CXX_OBJ) $(PSP)/obj/engine/sa1/play.o
 $(PSP)/stubs.c: $(PSP_REST_OBJ) $(NATIVE_PROGRAMS:%=$(PSP)/program-%.o) engine/tools/stubs.py \
-		engine/native/stubs.txt $(PSP_MEMORY) config/1st_read/symbols.txt config/1st_read/imports.txt $(PSP_NEEDS)
+		engine/native/stubs.txt $(PSP_MEMORY) $(CONFIG)/1st_read/symbols.txt $(CONFIG)/1st_read/imports.txt $(PSP_NEEDS)
 	@$(call status,stubs,$@)
 	$(Q)NM=$(PSPDEV)/bin/psp-nm READELF=$(PSPDEV)/bin/psp-readelf python3 engine/tools/stubs.py $@ $(PSP_REST_OBJ) \
 		$(NATIVE_PROGRAMS:%=$(PSP)/program-%.o) --aliases $(PSP)/aliases.txt --host psp --placed $(PSP)/placed.txt \
@@ -245,4 +245,18 @@ $(PSP)/game/EBOOT.PBP: $(PSP)/main.elf
 	$(Q)$(PSPDEV)/bin/psp-prxgen $(PSP)/fixed.elf $(PSP)/main.prx
 	$(Q)$(PSPDEV)/bin/mksfoex 'Sonic Adventure' $(PSP)/PARAM.SFO
 	$(Q)$(PSPDEV)/bin/pack-pbp $@ $(PSP)/PARAM.SFO NULL NULL NULL NULL NULL $(PSP)/main.prx NULL > /dev/null
-psp: $(PSP)/game/EBOOT.PBP
+# The index of the disc's textures, which the console reads beside the
+# program: the host builds it from orig/'s disc by the same source as a
+# console's, for the PSP's heap has no room to build it at the first start
+# (engine/tools/textures_index.cpp)
+PSP_INDEX_SOURCES := engine/tools/textures_index.cpp engine/pc/pvr.cpp engine/pc/disc.cpp
+PSP_INDEX_FLAGS := -std=gnu++17 -O2 -DSA_SMALL -I$(ENGINE_INCLUDE) -Iengine/pc
+$(PSP)/textures_index: $(PSP_INDEX_SOURCES) engine/pc/pvr.h engine/pc/disc.h $(PSP_NEEDS)
+	@$(call status,c++,$@)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(CXX) $(PSP_INDEX_FLAGS) -o $@ $(PSP_INDEX_SOURCES)
+$(PSP)/game/textures.bin: $(PSP)/textures_index $(CONFIG)/SHA256SUMS
+	@$(call status,index,$@)
+	$(Q)mkdir -p $(@D)
+	$(Q)$< $(abspath orig) $(abspath $(@D))
+psp: $(PSP)/game/EBOOT.PBP $(PSP)/game/textures.bin

@@ -201,18 +201,28 @@ struct rtc_date {
 #define NEW_MOON 0x5cb417d1U
 #define LUNAR_MONTH 0x26ee7fU
 
-/* the host's local time, as the clock counts it */
+/* the host's local time, as the clock counts it. the game asks each frame,
+ * and the C library's localtime reads the zone again at each call, so the
+ * count stands for its second */
 static uint32_t host_count(void)
 {
+    static time_t last = (time_t)-1;
+    static uint32_t last_count;
     time_t now = time(NULL);
+
+    if (now == last) {
+        return last_count;
+    }
     const struct tm *local = localtime(&now);
     uint32_t years = (uint32_t)local->tm_year - 50;
     uint32_t days = years * 365 + (years + 1) / 4 + (uint32_t)local->tm_yday;
 
-    return ((days * 24 + (uint32_t)local->tm_hour) * 60 +
-            (uint32_t)local->tm_min) *
-               60 +
-           (uint32_t)local->tm_sec;
+    last = now;
+    last_count = ((days * 24 + (uint32_t)local->tm_hour) * 60 +
+                  (uint32_t)local->tm_min) *
+                     60 +
+                 (uint32_t)local->tm_sec;
+    return last_count;
 }
 
 /* *date takes the host's date, or the count a hook gives in its place. the
@@ -222,12 +232,21 @@ int32_t syRtcGetDate(struct rtc_date *date)
 {
     static const uint8_t months[12] = {31, 28, 31, 30, 31, 30,
                                        31, 31, 30, 31, 30, 31};
+    /* the date of the count last read, which the next read of the same
+     * count takes whole: the year's and month's loops count from 1950 */
+    static struct rtc_date last_date;
+    static uint32_t last_count;
+    static int dated;
     uint32_t count, days, length;
 
     if (!native_hook_clock(&count)) {
         count = host_count();
     }
     native_hook_date(count);
+    if (dated && count == last_count) {
+        *date = last_date;
+        return 0;
+    }
     days = count / DAY_SECONDS;
     date->second = (uint8_t)(count % 60);
     date->minute = (uint8_t)(count / 60 % 60);
@@ -250,6 +269,9 @@ int32_t syRtcGetDate(struct rtc_date *date)
                        ? (count - NEW_MOON) % LUNAR_MONTH
                        : LUNAR_MONTH - (NEW_MOON - count) % LUNAR_MONTH) /
                   DAY_SECONDS);
+    last_date = *date;
+    last_count = count;
+    dated = 1;
     return 0;
 }
 
@@ -292,7 +314,8 @@ void *kbCfgGetId(void)
     return console_record;
 }
 
-/* the pads: a controller in port A, whose record pads.c fills, and nothing
+/* the pads: a controller in port A, and port B's, whose records pads.c fills,
+ * each marked a controller while a live pad is there, and nothing
  * in the other ports. Shinobi numbers six sockets to a port, so PDD_PORT_A0
  * is 0 and PDD_PORT_B0 6. each socket answers its port's record, and a
  * number past the last port's answers the last's. a record lays out as
@@ -314,7 +337,7 @@ static struct peripheral pads[PORTS] = {{.support = PDD_DEV_CONTROLLER}};
 
 const struct peripheral *njGetPeripheral(uint32_t port)
 {
-    native_pad_record(&pads[0]);
+    native_pad_records(&pads[0], &pads[1]);
     return &pads[port / PORT_NUMBERS < PORTS ? port / PORT_NUMBERS : PORTS - 1];
 }
 
@@ -740,6 +763,8 @@ int32_t njLoadTexturePvmMemory(uint8_t *addr, struct texlist *texlist)
         texlist->textures[i].texaddr = texture_record(index, chunk, file);
         if (texture_slot(texlist->textures[i].texaddr) == 0) {
             result = -1;
+        } else if (sa1_texture_chunk) {
+            sa1_texture_chunk(texlist->textures[i].texaddr, chunk);
         }
         chunk = chunk_end(chunk);
         loaded++;

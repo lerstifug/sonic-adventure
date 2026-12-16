@@ -11,6 +11,15 @@
 #include "system/task.h"
 #include "system/util.h"
 
+#if REGION > REGION_JAPAN
+/* what a port's device must support to take a slot: the analog stick, Start,
+ * A and B. Japan asked for the whole standard controller, PDD_DEV_CONTROLLER;
+ * US takes any pad with these, so the stick and buttons it needs are there */
+#define PAD_REQUIRED                                                           \
+    (PDD_DEV_SUPPORT_AY1 | PDD_DEV_SUPPORT_AX1 | PDD_DGT_ST | PDD_DGT_TA |     \
+     PDD_DGT_TB)
+
+#endif
 /* a stick pushed further than this from center, in a pad's x1 or y1,
  * presses that direction */
 #define STICK_PRESS 78
@@ -100,6 +109,13 @@ Bool pad_quit_pressed(int unused)
 {
     return quit_pressed;
 }
+
+#ifdef NONMATCHING
+void pad_set_quit_pressed(Bool pressed)
+{
+    quit_pressed = pressed;
+}
+#endif
 
 /* set quit_pressed, for one scan, once QUIT_SCANS scans in a row have found
  * a pad holding all of QUIT_BUTTONS, one of them just pressed */
@@ -200,6 +216,7 @@ void pad_scan(void)
     slot = 0;
     port = 0;
     per_info[slot] = (PDS_PERIPHERAL *)njGetPeripheral(NJD_PORT_A0);
+#if REGION <= REGION_JAPAN
     if ((per_info[slot]->support & PDD_DEV_CONTROLLER) == PDD_DEV_CONTROLLER) {
         pad_port_used[port] = TRUE;
         pad_ports[slot] = port;
@@ -234,6 +251,42 @@ void pad_scan(void)
     } else {
         pad_port_used[port] = FALSE;
     }
+#else
+    if ((per_info[slot]->support & PAD_REQUIRED) == PAD_REQUIRED) {
+        pad_port_used[port] = TRUE;
+        pad_ports[slot] = port;
+        slot++;
+    } else {
+        pad_port_used[port] = FALSE;
+    }
+    port = 1;
+    per_info[slot] = (PDS_PERIPHERAL *)njGetPeripheral(NJD_PORT_B0);
+    if ((per_info[slot]->support & PAD_REQUIRED) == PAD_REQUIRED) {
+        pad_port_used[port] = TRUE;
+        pad_ports[slot] = port;
+        slot++;
+    } else {
+        pad_port_used[port] = FALSE;
+    }
+    port = 2;
+    per_info[slot] = (PDS_PERIPHERAL *)njGetPeripheral(NJD_PORT_C0);
+    if ((per_info[slot]->support & PAD_REQUIRED) == PAD_REQUIRED) {
+        pad_port_used[port] = TRUE;
+        pad_ports[slot] = port;
+        slot++;
+    } else {
+        pad_port_used[port] = FALSE;
+    }
+    port = 3;
+    per_info[slot] = (PDS_PERIPHERAL *)njGetPeripheral(NJD_PORT_D0);
+    if ((per_info[slot]->support & PAD_REQUIRED) == PAD_REQUIRED) {
+        pad_port_used[port] = TRUE;
+        pad_ports[slot] = port;
+        slot++;
+    } else {
+        pad_port_used[port] = FALSE;
+    }
+#endif
     if (slot == 0) {
         per_info[0] = &pad_none;
     }
@@ -264,6 +317,14 @@ void pad_scan(void)
         }
     } else {
         record = records;
+#if REGION > REGION_JAPAN
+        /* @hack redundant: a store never made, which deals 0x8000 to R5
+         * and -32768 to R6 (MOV.L =0x00008000,R5 at 0x8c050d58); without
+         * it, the two trade and 27 of 717 words differ */
+        if (0) {
+            record->l = 0x8000;
+        }
+#endif
         for (i = 0; i < PLAYER_COUNT; i++) {
             record->old = record->on;
             record->on = 0;
@@ -299,17 +360,6 @@ static void pad_read_sticks(void)
     Float squared;
     Angle ang;
     Float stroke;
-
-/* the DC port's seven-term atan2 changes a stick heading by at most one
- * unit in a 65536-unit turn */
-#ifdef DREAMCAST
-#ifdef NONMATCHING
-#define STICK_ATAN2F shz_atan2f
-#endif
-#endif
-#ifndef STICK_ATAN2F
-#define STICK_ATAN2F atan2f
-#endif
 
     for (i = 0; i < PLAYER_COUNT; i++) {
         if (i < STICK_PLAYERS) {
@@ -348,10 +398,10 @@ static void pad_read_sticks(void)
             }
 #endif
             if (camera_work != NULL) {
-                ang = (Angle)(STICK_ATAN2F(y, x) * ANGLE_PER_RADIAN) -
+                ang = (Angle)(atan2f(y, x) * ANGLE_PER_RADIAN) -
                       camera_work->ang.y;
             } else {
-                ang = (Angle)(STICK_ATAN2F(y, x) * ANGLE_PER_RADIAN);
+                ang = (Angle)(atan2f(y, x) * ANGLE_PER_RADIAN);
             }
             squared = (x * x) + (y * y);
             stroke =
@@ -384,4 +434,3 @@ static void pad_read_sticks(void)
         }
     }
 }
-#undef STICK_ATAN2F

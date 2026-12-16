@@ -25,6 +25,7 @@ extern unsigned long native_vsyncs;
 /* the stage and act the run begins after the opening. the stage is -1 for
  * the menus */
 extern int native_target_stage, native_target_act;
+extern int native_target_story, native_target_section;
 
 /* sa1_main is src/main.c's main, renamed by native.mk. native_run_main runs
  * it on size bytes of stack at stack until it returns */
@@ -98,7 +99,8 @@ void native_settings_take(char *text, const char *path,
  * without recorded pads. each is null until set */
 extern void (*native_picture_sink)(const uint8_t *records, size_t bytes);
 extern void (*native_pace)(void);
-extern void (*native_pad_read)(void *pad);
+/* reads port's live pad, 0 or 1, into pad: 1 where a pad is there */
+extern int (*native_pad_read)(void *pad, uint32_t port);
 /* shake the live pad at strength, from 0 to 65535, for ms. the shaking falls
  * to none over the last fade_ms. it returns nonzero where the pad shakes. a
  * call of 0 ms only answers. native_play_open sets it beside
@@ -221,6 +223,13 @@ uint32_t native_texture_held(uint32_t index);
 void sa1_textures_loaded(const void *texlist, uint32_t count,
                          const char *const *names);
 void sa1_textures_released(const void *texlist);
+/* a PVM's texture as the game loads it: its record, texaddr, and its PVRT
+ * chunk, which lies in the PVM's decoded bytes for the load's length alone.
+ * the PSP makes the raster's texture of it then, while it has the room, so
+ * no draw waits on the disc for it. weak: a link without the adapter has
+ * none */
+void sa1_texture_chunk(uint32_t texaddr, const void *pvrt)
+    __attribute__((weak));
 /* the most each of the adapter's tables held, to stderr */
 void sa1_names_report(void);
 /* the task callback the game runs now, and whether it is a draw's and no
@@ -239,6 +248,9 @@ void sa1_chord(void *pad);
  * kept it on */
 void sa1_wide_on(void);
 void sa1_fast_on(void);
+/* the 60 fps toggle on or off, as the player chose it, which a save's load
+ * keeps */
+void sa1_fast_set(int on);
 /* play.c's figures for the readout, the port's on-screen timing display.
  * waited_ns is the time the game's thread waited out vsyncs. device_ns is
  * the device's time for the last picture it timed. late counts the vsyncs
@@ -256,12 +268,16 @@ struct native_pad {
     uint16_t r, l;
     int16_t x1, y1, x2, y2;
 };
-/* the shim gives pads.c the first pad's record. native_keys_open opens a
+/* the shim gives pads.c the first two pads' records, ports A and B. a live
+ * read marks each a controller only while its pad is there, and the game's
+ * scan makes the first marked player 1. native_keys_open opens a
  * script of keys to play, and sets native_scripted */
-void native_pad_record(void *pad);
+void native_pad_records(void *a, void *b);
 /* read the live pad into the record, once for each vsync */
 void native_pads_vsync(void);
 void native_keys_open(const char *path);
+/* nonzero: the script's pad presses Start while a movie plays */
+extern int native_movies_skip;
 extern int native_scripted;
 /* write the live pad's each change to a tape at path, or play a tape at
  * path in the live pad's place, at the vsyncs it was taken at (pads.c) */

@@ -59,11 +59,11 @@ void add(std::vector<Vertex> &list, std::vector<Batch> &batches,
 }
 
 /* a 3 by 4 matrix by rows times one of floats, rounded to floats */
-void carry_matrix(const double *c, const float *m, float *out)
+void carry_matrix(const Carry *c, const float *m, float *out)
 {
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 4; j++) {
-            double sum = j == 3 ? c[(i * 4) + 3] : 0.0;
+            Carry sum = j == 3 ? c[(i * 4) + 3] : 0;
 
             for (int k = 0; k < 3; k++) {
                 sum += c[(i * 4) + k] * m[(k * 4) + j];
@@ -74,7 +74,7 @@ void carry_matrix(const double *c, const float *m, float *out)
 }
 
 /* a 3 by 3 matrix by rows times a vector of floats */
-void turn_vector(const double *t, const float *v, float *out)
+void turn_vector(const Carry *t, const float *v, float *out)
 {
     float in[3] = {v[0], v[1], v[2]};
 
@@ -231,6 +231,7 @@ void Scene::open(uint32_t blend, float reach)
      * World's lenses_ */
     lenses_.reserve(2 + LENSES);
     blend_list_.reserve(BLENDS);
+    blend_order_.reserve(BLENDS);
 #ifdef SA_SMALL
     /* the PSP's scene draws no model, so it places and lights no points */
     return;
@@ -293,7 +294,7 @@ void Scene::back_plane(const uint32_t back[3])
                       {{0.0F, height, z}, {0.0F, 0.0F}, rgba(back[2]), 0},
                       {{width, height, z}, {0.0F, 0.0F}, rgba(corner), 0}};
 
-    state.flags = BATCH_SCREEN | BATCH_OPAQUE |
+    state.flags = BATCH_SCREEN | BATCH_OPAQUE | BATCH_BACK |
                   static_cast<uint32_t>(SA_FOG_NONE) << BATCH_FOG_SHIFT;
     state.depth = SA_DEPTH_ALWAYS;
     state.depth_write = 0;
@@ -338,6 +339,7 @@ const Scene::Lens *Scene::carried(uint32_t index)
         double inverse[12];
         double own[12];
         double back[12] = {};
+        double carry[12];
 
         lens.home = home_;
         lens.same = memcmp(from, to, sizeof lens.view.world_to_view) == 0 ||
@@ -346,7 +348,10 @@ const Scene::Lens *Scene::carried(uint32_t index)
             for (int i = 0; i < 12; i++) {
                 own[i] = to[i];
             }
-            affine_product(inverse, own, lens.carry);
+            affine_product(inverse, own, carry);
+            for (int i = 0; i < 12; i++) {
+                lens.carry[i] = static_cast<Carry>(carry[i]);
+            }
             /* a light turns as a normal does, by the transpose of the
              * carry's inverse. where the lens's view has no inverse, the light
              * takes the carry's own 3 by 3. that is the same turn for rigid
@@ -362,7 +367,7 @@ const Scene::Lens *Scene::carried(uint32_t index)
             for (int i = 0; i < 3; i++) {
                 for (int j = 0; j < 3; j++) {
                     lens.turn[(i * 3) + j] =
-                        turns ? back[(j * 4) + i] : lens.carry[(i * 4) + j];
+                        static_cast<Carry>(turns ? back[(j * 4) + i] : carry[(i * 4) + j]);
                 }
             }
         }
@@ -401,7 +406,7 @@ void Scene::draw(const sa_draw &d, const MeshView &mesh,
             float at[3] = {l.point[0], l.point[1], l.point[2]};
 
             for (int j = 0; j < 3; j++) {
-                const double *row = &lens->carry[j * 4];
+                const Carry *row = &lens->carry[j * 4];
 
                 l.point[j] =
                     static_cast<float>((row[0] * at[0]) + (row[1] * at[1]) +
@@ -952,14 +957,23 @@ void Scene::lines(const sa_triangles &t, const sa_point *points,
 void Scene::finish()
 {
     /* the PowerVR's lists in order: opaque, then blend. a host's sort goes
-     * from the farthest, and keeps the draws' order in a tie */
+     * from the farthest, and keeps the draws' order in a tie. the sort moves
+     * the triangles' indices, not the triangles, each a state and three
+     * corners: a stable sort's order is the comparison's alone */
+    blend_order_.resize(blend_list_.size());
+    for (uint32_t i = 0; i < blend_order_.size(); i++) {
+        blend_order_[i] = i;
+    }
     if (blend_ != SA_PC_BLEND_PIXEL) {
         bool by_draw = blend_ == SA_PC_BLEND_DRAW;
         bool by_own = blend_ == SA_PC_BLEND_TRIANGLE;
+        const BlendTriangle *list = blend_list_.data();
 
         std::stable_sort(
-            blend_list_.begin(), blend_list_.end(),
-            [by_draw, by_own](const BlendTriangle &a, const BlendTriangle &b) {
+            blend_order_.begin(), blend_order_.end(),
+            [by_draw, by_own, list](uint32_t ia, uint32_t ib) {
+                const BlendTriangle &a = list[ia], &b = list[ib];
+
                 if (a.screen != b.screen) {
                     return b.screen;
                 }
@@ -971,7 +985,9 @@ void Scene::finish()
                                 : false;
             });
     }
-    for (const BlendTriangle &t : blend_list_) {
+    for (uint32_t i : blend_order_) {
+        const BlendTriangle &t = blend_list_[i];
+
         add(vertices_, batches_, t.state, t.corners, 3);
     }
     blend_list_.clear();

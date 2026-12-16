@@ -66,12 +66,113 @@ static int walk_refused;
  * as begin_picture found */
 static int walk_open;
 
+/* a slot's texture made, at its first draw: walk_texture_at's call, out
+ * of its line, which every draw after the first passes by */
+#ifdef _EE
+int ps2_textures_quiet(void);
+#endif
+static void __attribute__((noinline)) walk_texture_make(uint32_t slot, uint32_t texaddr, uint32_t attr,
+                                                        const void *named)
+{
+    const NJS_TEXMEMLIST *memory = native_widen(texaddr);
+    uint32_t game = native_fpu_host();
+    uint32_t made = 0;
+#ifdef _EE
+    uint32_t load_began = sceKernelGetSystemTimeLow();
+#endif
+
+    if (attr & NJD_TEXATTR_TYPE_MEMORY) {
+        const NJS_TEXINFO *info = named;
+
+        if (info) {
+            uint32_t type = info->texsurface.Type >> 16;
+            uint32_t layout = type >> 8 & 0xff;
+
+            made = psp_texture_texels(
+                type & 0xff, layout, info->texsurface.nWidth,
+                info->texsurface.nHeight, info->texaddr,
+                texels_bytes(layout, info->texsurface.nWidth,
+                             info->texsurface.nHeight));
+        }
+    } else {
+        made = psp_texture_load(memory->globalIndex, named,
+                                native_texture_file(texaddr));
+    }
+    native_fpu_game(game);
+    if (made == 0) {
+        const NJS_TEXINFO *info =
+            attr & NJD_TEXATTR_TYPE_MEMORY ? named : NULL;
+
+        fprintf(stderr,
+                "sa1: the raster made no texture of global index %u: %s "
+                "%s, type %x, %u by %u\n",
+                (unsigned)memory->globalIndex,
+                info ? "the game's own texels" : "the disc's",
+                info || !named ? "" : (const char *)named,
+                info ? (unsigned)(info->texsurface.Type >> 16) : 0,
+                info ? (unsigned)info->texsurface.nWidth : 0,
+                info ? (unsigned)info->texsurface.nHeight : 0);
+    }
+    walk_textures[slot].tried = 1;
+#ifdef _EE
+    {
+        uint32_t took = sceKernelGetSystemTimeLow() - load_began;
+
+        ps2_walk_load_us += took;
+        if (native_trace && !ps2_textures_quiet()) {
+            const NJS_TEXINFO *info = attr & NJD_TEXATTR_TYPE_MEMORY ? named : NULL;
+
+            fprintf(stderr,
+                    "sa1: the walk made texture %u of slot %u, global index %u, %s, type %x, %u by %u, in %u us, at vsync %lu\n",
+                    (unsigned)made, (unsigned)slot, (unsigned)memory->globalIndex,
+                    attr & NJD_TEXATTR_TYPE_MEMORY ? "from the game's texels" : "from the disc",
+                    info ? (unsigned)(info->texsurface.Type >> 16) : 0,
+                    info ? (unsigned)info->texsurface.nWidth : 0,
+                    info ? (unsigned)info->texsurface.nHeight : 0,
+                    (unsigned)took, native_vsyncs);
+        }
+    }
+#endif
+    walk_textures[slot].made = made <= UINT16_MAX ? (uint16_t)made : 0;
+    if (made > UINT16_MAX) {
+        psp_texture_free(made);
+    }
+}
+
+#ifndef _EE
+/* a PVM's texture made as the game loads it, from pvrt, its PVRT chunk in
+ * the PVM's decoded bytes: a first draw would read the disc again, and
+ * decode a PRS's whole start to reach it, which costs a draw a frame or
+ * more. where the raster has no room, the texture waits for its first draw
+ * as before */
+static void walk_texture_chunk(uint32_t texaddr, const void *pvrt)
+{
+    uint32_t slot = native_texture_slot(texaddr);
+    uint32_t game, made;
+
+    if (slot == 0 || slot >= WALK_TEXTURES || walk_textures[slot].tried) {
+        return;
+    }
+    game = native_fpu_host();
+    made = psp_texture_chunk(pvrt);
+    native_fpu_game(game);
+    if (made > UINT16_MAX) {
+        psp_texture_free(made);
+        made = 0;
+    }
+    if (made != 0) {
+        walk_textures[slot].made = (uint16_t)made;
+        walk_textures[slot].tried = 1;
+    }
+}
+#endif
+
 /* the raster's texture of the record of texture memory at texaddr, made at
  * its first draw: from the disc, by the record's index, named's name and
  * its file, or under NJD_TEXATTR_TYPE_MEMORY from the texels named's
  * NJS_TEXINFO holds. PSP_TEXTURE_FAILED where the raster makes none */
-static uint32_t walk_texture_at(uint32_t texaddr, uint32_t attr,
-                                const void *named)
+static inline uint32_t walk_texture_at(uint32_t texaddr, uint32_t attr,
+                                       const void *named)
 {
     uint32_t slot = native_texture_slot(texaddr);
 
@@ -80,64 +181,7 @@ static uint32_t walk_texture_at(uint32_t texaddr, uint32_t attr,
         return PSP_TEXTURE_FAILED;
     }
     if (!walk_textures[slot].tried) {
-        const NJS_TEXMEMLIST *memory = native_widen(texaddr);
-        uint32_t game = native_fpu_host();
-        uint32_t made = 0;
-#ifdef _EE
-        uint32_t load_began = sceKernelGetSystemTimeLow();
-#endif
-
-        if (attr & NJD_TEXATTR_TYPE_MEMORY) {
-            const NJS_TEXINFO *info = named;
-
-            if (info) {
-                uint32_t type = info->texsurface.Type >> 16;
-                uint32_t layout = type >> 8 & 0xff;
-
-                made = psp_texture_texels(
-                    type & 0xff, layout, info->texsurface.nWidth,
-                    info->texsurface.nHeight, info->texaddr,
-                    texels_bytes(layout, info->texsurface.nWidth,
-                                 info->texsurface.nHeight));
-            }
-        } else {
-            made = psp_texture_load(memory->globalIndex, named,
-                                    native_texture_file(texaddr));
-        }
-        native_fpu_game(game);
-        if (made == 0) {
-            const NJS_TEXINFO *info =
-                attr & NJD_TEXATTR_TYPE_MEMORY ? named : NULL;
-
-            fprintf(stderr,
-                    "sa1: the raster made no texture of global index %u: %s "
-                    "%s, type %x, %u by %u\n",
-                    (unsigned)memory->globalIndex,
-                    info ? "the game's own texels" : "the disc's",
-                    info || !named ? "" : (const char *)named,
-                    info ? (unsigned)(info->texsurface.Type >> 16) : 0,
-                    info ? (unsigned)info->texsurface.nWidth : 0,
-                    info ? (unsigned)info->texsurface.nHeight : 0);
-        }
-        walk_textures[slot].tried = 1;
-#ifdef _EE
-        {
-            uint32_t took = sceKernelGetSystemTimeLow() - load_began;
-
-            ps2_walk_load_us += took;
-            if (native_trace) {
-                fprintf(stderr,
-                        "sa1: the walk made texture %u of slot %u, global index %u, %s, in %u us, at vsync %lu\n",
-                        (unsigned)made, (unsigned)slot, (unsigned)memory->globalIndex,
-                        attr & NJD_TEXATTR_TYPE_MEMORY ? "from the game's texels" : "from the disc",
-                        (unsigned)took, native_vsyncs);
-            }
-        }
-#endif
-        walk_textures[slot].made = made <= UINT16_MAX ? (uint16_t)made : 0;
-        if (made > UINT16_MAX) {
-            psp_texture_free(made);
-        }
+        walk_texture_make(slot, texaddr, attr, named);
     }
     if (walk_textures[slot].made == 0) {
         walk_refused = 1;
@@ -164,8 +208,14 @@ static void walk_released(const NJS_TEXLIST *list)
         uint32_t slot = native_texture_slot(list->textures[i].texaddr);
 
         if (slot != 0 && slot < WALK_TEXTURES) {
+            /* the game's own texels, which it may make again before the
+             * picture's end, go at the end: the picture names them */
             if (walk_textures[slot].made != 0) {
-                psp_texture_free(walk_textures[slot].made);
+                if (list->textures[i].attr & NJD_TEXATTR_TYPE_MEMORY) {
+                    psp_texture_free_later(walk_textures[slot].made);
+                } else {
+                    psp_texture_free(walk_textures[slot].made);
+                }
             }
             walk_textures[slot].made = 0;
             walk_textures[slot].tried = 0;
@@ -177,6 +227,23 @@ static void walk_released(const NJS_TEXLIST *list)
 static inline uint32_t walk_rgba(uint32_t argb)
 {
     return (argb & 0xff00ff00U) | (argb >> 16 & 0xff) | (argb & 0xff) << 16;
+}
+
+/* a corner's u or v as the raster reads it, from the game's 255ths. the
+ * PSP's engine reads a corner's 16-bit u and v unsigned, 0 to 65535, where
+ * the game's run from -32768: there a negative u lay 257 sides of the
+ * texture from a positive one, and a triangle across 0 drew the texture
+ * hundreds of times over. so the PSP's corner holds the u 128 sides on,
+ * and the raster's texture offset takes them back off. the PS2's
+ * raster reads it signed */
+static inline int16_t walk_corner_uv(int value)
+{
+#ifdef _EE
+    return (int16_t)value;
+#else
+    value += 128 * 255;
+    return (int16_t)(uint16_t)(value < 0 ? 0 : value);
+#endif
 }
 
 /* a corner's u or v from a number of 1 for the texture's side */
@@ -220,14 +287,24 @@ static float walk_density(const NJS_MODEL *model, const NJS_MESHSET *set)
         const NJS_COLOR *uv;
         float density;
     } kept[WALK_DENSITIES];
-    uint32_t slot = ((uint32_t)(uintptr_t)set >> 2) * 2654435761U >> 20 & (WALK_DENSITIES - 1);
+    /* two ways a slot: a stage's meshsets meet by their addresses' hash
+     * often enough that one way made each again by turns, by the FPU's
+     * floats, where a double is libgcc's. a slot is an even entry and the
+     * one after it: where each hash named its own entry first, two meshsets
+     * of one pair's hashes took each other's place at every draw, Sky
+     * Deck's sixty a picture */
+    uint32_t slot = ((uint32_t)(uintptr_t)set >> 2) * 2654435761U >> 20 & (WALK_DENSITIES - 2);
     const Sint16 *at = set->meshes;
     uint32_t points = (uint32_t)model->nbPoint, corner = 0;
-    double texels = 0.0, area = 0.0;
+    float texels = 0.0F, area = 0.0F;
 
-    if (kept[slot].set == set && kept[slot].uv == set->vertuv) {
-        return kept[slot].density;
+    for (uint32_t way = 0; way < 2; way++) {
+        if (kept[slot ^ way].set == set && kept[slot ^ way].uv == set->vertuv) {
+            return kept[slot ^ way].density;
+        }
     }
+    /* the older way goes: the first moves to the second */
+    kept[slot ^ 1] = kept[slot];
     for (uint32_t p = 0; set->vertuv && p < set->nbMesh; p++) {
         uint32_t n;
         int reversed;
@@ -237,7 +314,7 @@ static float walk_density(const NJS_MODEL *model, const NJS_MESHSET *set)
             uint32_t i[3] = {(uint16_t)at[k - 2], (uint16_t)at[k - 1], (uint16_t)at[k]};
             const NJS_COLOR *uv = &set->vertuv[corner + k - 2];
             const NJS_POINT3 *a, *b, *c;
-            double ex, ey, ez, fx, fy, fz, cx, cy, cz;
+            float ex, ey, ez, fx, fy, fz, cx, cy, cz;
 
             if (i[0] >= points || i[1] >= points || i[2] >= points) {
                 continue;
@@ -248,16 +325,16 @@ static float walk_density(const NJS_MODEL *model, const NJS_MESHSET *set)
             ex = b->x - a->x, ey = b->y - a->y, ez = b->z - a->z;
             fx = c->x - a->x, fy = c->y - a->y, fz = c->z - a->z;
             cx = ey * fz - ez * fy, cy = ez * fx - ex * fz, cz = ex * fy - ey * fx;
-            area += sqrt(cx * cx + cy * cy + cz * cz);
-            texels += fabs((double)(uv[1].tex.u - uv[0].tex.u) * (uv[2].tex.v - uv[0].tex.v) -
-                           (double)(uv[2].tex.u - uv[0].tex.u) * (uv[1].tex.v - uv[0].tex.v));
+            area += sqrtf(cx * cx + cy * cy + cz * cz);
+            texels += fabsf((float)(uv[1].tex.u - uv[0].tex.u) * (float)(uv[2].tex.v - uv[0].tex.v) -
+                            (float)(uv[2].tex.u - uv[0].tex.u) * (float)(uv[1].tex.v - uv[0].tex.v));
         }
         at += n;
         corner += n;
     }
     kept[slot].set = set;
     kept[slot].uv = set->vertuv;
-    kept[slot].density = area > 0.0 && texels > 0.0 ? (float)sqrt(texels / area) : 0.0F;
+    kept[slot].density = area > 0.0F && texels > 0.0F ? sqrtf(texels / area) : 0.0F;
     return kept[slot].density;
 }
 #endif
@@ -307,8 +384,8 @@ static inline void walk_corner(const struct walk_set *w, struct psp_corner *out,
         i = 0;
     }
     p = &w->model->points[i];
-    out->u = w->by_normal ? w->env[i][0] : w->uv ? w->uv[corner].tex.u : 0;
-    out->v = w->by_normal ? w->env[i][1] : w->uv ? w->uv[corner].tex.v : 0;
+    out->u = walk_corner_uv(w->by_normal ? w->env[i][0] : w->uv ? w->uv[corner].tex.u : 0);
+    out->v = walk_corner_uv(w->by_normal ? w->env[i][1] : w->uv ? w->uv[corner].tex.v : 0);
     if (w->mode == SA_SHADE_PALETTE) {
         color = w->same ? w->one
                         : ((w->colors[i] | w->whiten) & w->keep) | w->alpha;

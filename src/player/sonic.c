@@ -309,11 +309,20 @@ enum sonic_action {
 #define SE_PUSH_START 1116
 #define SE_CHARGED 1117
 #define SE_LIGHT_DASH_START 1118
+#if REGION <= REGION_JAPAN
 #define SE_HURT 1123
 #define SE_CAUGHT 1409
 #define SE_SONIC_DOWN 1411 /* his own, in place of SE_DOWN */
 #define SE_TRICK_BIG 1419
 #define SE_TRICK 1420
+#else
+#define SE_LEDGE_MOVE 1121
+#define SE_HURT 1123
+#define SE_CAUGHT 1390
+#define SE_SONIC_DOWN 1392 /* his own, in place of SE_DOWN */
+#define SE_TRICK_BIG 1397
+#define SE_TRICK 1398
+#endif
 
 /* the bit of his timer that hides him. while the timer counts down after a
  * hit, it hides him two steps in every four, so he blinks */
@@ -324,10 +333,12 @@ enum sonic_action {
  * curled_steps has one of them */
 #define BALL_STEP_MASK 0x11
 
+#if REGION <= REGION_JAPAN
 /* at full speed and in a spin on the ground, TRAIL_COPIES copies of his
  * action trail him, each TRAIL_GAP frames behind the one before */
 #define TRAIL_COPIES 2
 #define TRAIL_GAP 2.0F
+#endif
 
 /* a landing at this speed down or faster is a hard one */
 #define HARD_LANDING_SPEED (-5.0F)
@@ -384,10 +395,22 @@ enum sonic_action {
  * leaves him no more speed than LIGHT_DASH_END_SPEED */
 #define LIGHT_DASH_STOP 1.5F
 #define LIGHT_DASH_END_SPEED 2.0F
+#if REGION > REGION_JAPAN
+/* it also stops once he has dashed more than LIGHT_DASH_LIMIT steps since he
+ * last touched a ring */
+#define LIGHT_DASH_LIMIT (6 * 60)
+#endif
 
+#if REGION <= REGION_JAPAN
 /* how near a target must be for a homing attack, and for a light dash's
  * attack when there's no rival */
 #define TARGET_RANGE 400.0F
+#else
+/* how near a target must be for a light dash's attack when there's no
+ * rival, and for a homing attack */
+#define TARGET_RANGE 400.0F
+#define HOMING_RANGE 100.0F
+#endif
 
 /* a homing attack flies at HOMING_SPEED, or SUPER_HOMING_SPEED when he's
  * super, and turns by up to HOMING_TURN a step, or SUPER_HOMING_TURN. a
@@ -440,6 +463,13 @@ enum sonic_action {
 #define LEDGE_FRAMES 32.0F
 #define LEDGE_HALFWAY 16.0F
 #define LEDGE_LAST 30.0F
+#if REGION > REGION_JAPAN
+/* where he passes one of those frames without stopping, SE_LEDGE_MOVE plays
+ * while the play time's bits in LEDGE_SOUND_MASK are below
+ * LEDGE_SOUND_STEPS */
+#define LEDGE_SOUND_MASK 127
+#define LEDGE_SOUND_STEPS 31
+#endif
 
 /* he holds on CIRCLE_REACH from what he goes round when it has no motion
  * to give its reach. SONIC_CIRCLE_DOWN takes him down CIRCLE_DROP a step */
@@ -504,7 +534,11 @@ enum sonic_action {
 
 /* how far below its work->pos the board is drawn: always while it isn't
  * under him, and under him with BOARD_LOWER set */
+#if REGION <= REGION_JAPAN
 #define BOARD_DEPTH (-5.1901989F)
+#else
+#define BOARD_DEPTH (-5.22F)
+#endif
 
 /* what the task of his charged light dash keeps in task->extra. it holds
  * his top speed down until it ends */
@@ -862,8 +896,13 @@ static struct player_action sonic_actions[] = {
      0.5F, 1.0F},
     {&sonic_hold_turn_action, SONIC_NODES, PLAYER_ANIM_ONCE, ACTION_HOLD_STAND,
      0.5F, 1.0F},
+#if REGION <= REGION_JAPAN
     {&sonic_hold_stand_action, SONIC_NODES, PLAYER_ANIM_LOOP, ACTION_HOLD_STAND,
      0.5F, 0.5F},
+#else
+    {&sonic_hold_stand_action, SONIC_NODES, PLAYER_ANIM_LOOP, ACTION_HOLD_STAND,
+     0.5F, 0.0F},
+#endif
     {&sonic_hold_walk_action, SONIC_NODES, PLAYER_ANIM_LOOP, ACTION_HOLD_WALK,
      0.5F, 1.0F},
     {&sonic_spring_action, SONIC_NODES, PLAYER_ANIM_LOOP, ACTION_SPRING, 0.25F,
@@ -1055,7 +1094,11 @@ static struct player_action sonic_actions[] = {
 static struct collision_shape sonic_shapes[] = {
     {SHAPE_SPHERE | SHAPE_IN_WORLD | SHAPE_HURTABLE,
      SHAPE_HURTS_PLAYERS | SHAPE_HURTS_ENEMIES | SHAPE_HURTS_OBJECTS,
+#if REGION <= REGION_JAPAN
      PUSH_ALL | PUSH_FIRM(PUSH_OTHERS), {0.0F, 1.0F, 0.0F}, 4.0F, 4.0F, 0.65F,
+#else
+     PUSH_ENEMIES | PUSH_OBJECTS, {0.0F, 1.0F, 0.0F}, 4.0F, 4.0F, 0.65F,
+#endif
      {0}, 0, NULL},
     {SHAPE_SPHERE | SHAPE_IN_WORLD | SHAPE_HURTABLE,
      ATTACK(2) | GUARD(3) | SHAPE_HURTS_PLAYERS | SHAPE_HURTS_ENEMIES |
@@ -1180,6 +1223,12 @@ static struct weld sonic_welds[] = {
      NULL},
     {&sonic_object, &sonic_fingers_plus_z, NULL, 2, WELD_MARK + 1, 0, 0, NULL,
      NULL},
+#if REGION > REGION_JAPAN
+    {&sonic_object, &sonic_light_toe_plus_z, NULL, 0, WELD_MARK + 3, 0, 0, NULL,
+     NULL},
+    {&sonic_object, &sonic_light_toe_minus_z, NULL, 0, WELD_MARK + 2, 0, 0,
+     NULL, NULL},
+#endif
     {&sonic_object, &sonic_toe_minus_z, NULL, 0, WELD_MARK + 2, 0, 0, NULL,
      NULL},
     {&sonic_object, &sonic_toe_plus_z, NULL, 0, WELD_MARK + 3, 0, 0, NULL,
@@ -1360,7 +1409,13 @@ void sonic_step(struct task *task)
         player_accel_ground(work, motion, record);
         player_apply_accel(work, motion, record);
         if (player_collide(work, motion, record) == PLAYER_CRASHED) {
+#if REGION <= REGION_JAPAN
             sound_play(SE_CRASH, 0, 0, 0);
+#else
+            if (PLAYER_VARS(work)->player == 0) {
+                sound_play(SE_CRASH, 0, 0, 0);
+            }
+#endif
             work->mode = SONIC_CRASH;
             record->anim.action = ACTION_CRASH;
             player_crash_burst(work);
@@ -1904,6 +1959,7 @@ void sonic_step(struct task *task)
         player_take_speed(work, motion, record);
         player_board_spray(work, motion, record);
         break;
+#if REGION <= REGION_JAPAN
     case SONIC_SLOPE_ROLL:
         player_accel_slope(work, motion, record);
         player_collide(work, motion, record);
@@ -1929,6 +1985,62 @@ void sonic_step(struct task *task)
             sonic_ball_follow_create(work);
         }
         break;
+#else
+    case SONIC_SLOPE_ROLL: {
+        Float stroke;
+
+        /* the stick shakes the camera, and now and then pushes him */
+        if (player_read_stick(work, NULL, &stroke) && stroke != 0.0F) {
+            NJS_VECTOR shake;
+            Angle ang = (Angle)(rand() * 2.0F);
+
+            shake.x = njSin(ang) * stroke;
+            shake.z = njCos(ang) * stroke;
+            shake.y = 0.0F;
+            camera_add_offset(&shake);
+            if (rand() * RAND_SCALE > 0.8F) {
+                player_set_accel(PLAYER_VARS(work)->player, shake.x * 0.5F,
+                                 shake.y, shake.z * 0.1F);
+            }
+        }
+        player_accel_slope(work, motion, record);
+        player_collide(work, motion, record);
+        if (work->flags & PLAYER_ON_LAND) {
+            motion->speed.y = 0.0F;
+        }
+        player_take_speed(work, motion, record);
+        if (record->speed.x >= record->consts.running_speed) {
+            sonic_dash_create(work);
+            record->own.sonic.dashes[0] |= 1;
+            sonic_ball_follow_create(work);
+        }
+        break;
+    }
+    case SONIC_SLOPE_ROLL_FALL: {
+        Float stroke;
+
+        if (player_read_stick(work, NULL, &stroke) && stroke != 0.0F) {
+            NJS_VECTOR shake;
+            Angle ang = (Angle)(rand() * 2.0F);
+
+            shake.x = njSin(ang) * stroke;
+            shake.z = njCos(ang) * stroke;
+            shake.y = 0.0F;
+            camera_add_offset(&shake);
+        }
+        player_turn_upright(work, motion, record);
+        player_accel_roll(work, motion, record);
+        player_apply_accel(work, motion, record);
+        player_collide(work, motion, record);
+        player_take_speed(work, motion, record);
+        if (record->speed.x >= record->consts.running_speed) {
+            sonic_dash_create(work);
+            record->own.sonic.dashes[0] |= 1;
+            sonic_ball_follow_create(work);
+        }
+        break;
+    }
+#endif
     case SONIC_SUPER_STAND:
         player_turn_to_stick(work, motion, record);
         player_accel_ground(work, motion, record);
@@ -2043,6 +2155,27 @@ void sonic_step(struct task *task)
     /* uncurled, he wears the light speed shoes and the crystal ring if he
      * has them */
     if (!(work->flags & PLAYER_BALL)) {
+#ifdef NONMATCHING
+        /* faster: bump player_weld_topology_rev only when Sonic's shoe or
+         * crystal-ring rig links actually change */
+        if (record->upgrades & PLAYER_SONIC_LIGHT_SHOES) {
+            player_rig_set_link(&sonic_foot_plus_z->sibling,
+                                &sonic_light_shoe_plus_z);
+            player_rig_set_link(&sonic_foot_minus_z->sibling,
+                                &sonic_light_shoe_minus_z);
+        } else {
+            player_rig_set_link(&sonic_foot_plus_z->sibling,
+                                &sonic_shoe_plus_z);
+            player_rig_set_link(&sonic_foot_minus_z->sibling,
+                                &sonic_shoe_minus_z);
+        }
+        if (record->upgrades & PLAYER_SONIC_CRYSTAL_RING) {
+            player_rig_set_link(&sonic_ring_mount->sibling, &sonic_ring_wrist);
+        } else {
+            player_rig_set_link(&sonic_ring_mount->sibling,
+                                &sonic_wrist_minus_z);
+        }
+#else
         if (record->upgrades & PLAYER_SONIC_LIGHT_SHOES) {
             sonic_foot_plus_z->sibling = &sonic_light_shoe_plus_z;
             sonic_foot_minus_z->sibling = &sonic_light_shoe_minus_z;
@@ -2055,6 +2188,7 @@ void sonic_step(struct task *task)
         } else {
             sonic_ring_mount->sibling = &sonic_wrist_minus_z;
         }
+#endif
         player_update_welds(work, motion, record);
     }
     sonic_move_shape(work, motion, record);
@@ -2277,6 +2411,7 @@ static void sonic_choose_mode(struct task_work *work,
             break;
         }
         break;
+#if REGION <= REGION_JAPAN
     case SONIC_LIGHT_DASH: {
         NJS_POINT3 pos;
 
@@ -2324,6 +2459,76 @@ static void sonic_choose_mode(struct task_work *work,
         }
         break;
     }
+#else
+    case SONIC_LIGHT_DASH:
+        if (sonic_try_request(work, motion, record)) {
+            record->own.sonic.dash_steps = 0;
+            sound_stop(SE_LIGHT_DASH);
+            if (record->speed.x > LIGHT_DASH_END_SPEED) {
+                record->speed.x = LIGHT_DASH_END_SPEED;
+            }
+            work->flags &= ~PLAYER_GUARD;
+            break;
+        }
+        /* @hack spelling: the two tests as two ifs, the first jumping into
+         * the second one's arm, which has SHC take R2 for the record and R3
+         * for steps (MOV.L @(56,R15),R2 at 0x8c0a9e66); as one || test, the
+         * two trade places and 9 of 8122 words differ */
+        if (record->own.sonic.dash_steps-- <= 0) {
+            goto stop;
+        }
+        if (record->own.sonic.steps++ > LIGHT_DASH_LIMIT) {
+        stop:
+            work->mode = SONIC_STOP;
+            record->anim.action = ACTION_SKID;
+            if (record->speed.x > LIGHT_DASH_END_SPEED) {
+                record->speed.x = LIGHT_DASH_END_SPEED;
+            }
+            work->flags &= ~PLAYER_GUARD;
+            record->own.sonic.dash_steps = 0;
+            sound_stop(SE_LIGHT_DASH);
+            break;
+        } else {
+            /* touching a ring starts the count to LIGHT_DASH_LIMIT again */
+            struct collision_work *hit;
+
+            /* @hack redundant: an if (1) with nothing in it, which has SHC
+             * take R2 for work (MOV.L @(R0,R15),R2 at 0x8c0a9eb6); without
+             * it, R1 does and 10 of 8122 words differ */
+            if (1) {
+            }
+            hit = work->collision->hit;
+            if (hit != NULL) {
+                struct task *owner = hit->owner;
+
+                if (owner != NULL && owner->work->id == RING_ID) {
+                    record->own.sonic.steps = 0;
+                }
+            }
+        }
+        {
+            NJS_POINT3 pos;
+
+            /* pos is where his history has him a step back */
+            player_get_history(PLAYER_VARS(work)->player, 1, &pos, NULL);
+            if (!(njDistanceP2P(&pos, &work->pos) > LIGHT_DASH_STOP)) {
+                work->mode = SONIC_STOP;
+                record->anim.action = ACTION_SKID;
+                if (record->speed.x > LIGHT_DASH_END_SPEED) {
+                    record->speed.x = LIGHT_DASH_END_SPEED;
+                }
+                work->flags &= ~PLAYER_GUARD;
+                record->own.sonic.dash_steps = 0;
+                sound_stop(SE_LIGHT_DASH);
+                /* @hack redundant: a break where another follows, which keeps
+                 * this arm's tail for the stop above to join (BRA at
+                 * 0x8c0b01e0); without it, that stop keeps a tail of its own,
+                 * the code runs longer and 6830 of 7698 words differ */
+                break;
+            }
+        }
+        break;
+#endif
     case SONIC_PATH_SPIN:
         if (sonic_try_request(work, motion, record)) {
             break;
@@ -3496,6 +3701,11 @@ static void sonic_choose_mode(struct task_work *work,
         }
         break;
     case SONIC_WALL_CRASH:
+#if REGION > REGION_JAPAN
+        if (sonic_try_request(work, motion, record)) {
+            break;
+        }
+#endif
         if (record->anim.action != ACTION_WALL_CRASH) {
             work->mode = SONIC_WALL_RUN;
             record->anim.action = ACTION_WALK;
@@ -4270,20 +4480,72 @@ static void sonic_move_shape(struct task_work *work, struct task_motion *motion,
     shape->center.z += work->pos.z;
 }
 
+#ifdef NONMATCHING
+/* what each player's draw last found on a frame's first step as it picked
+ * the ball: whose draw, in which frame, his action and curled_steps. a
+ * player's slot indexes it */
+static struct sonic_ball {
+    const struct task *task;
+    int frame;
+    Sint16 steps;
+    Uint16 action;
+} sonic_balls[PLAYER_COUNT];
+
+/* the count sonic_draw picks the ball by, for task curled up in action.
+ * the count moves on each step, and the shipped game draws on a frame's
+ * first step alone, so a frame shows the ball or his spin as that step's
+ * count picks. a split frame's second picture so takes the count task's
+ * draw found on the frame's first step, where he's in the same action and
+ * the count went on from it by no more than the frame's later steps. it
+ * takes curled_steps elsewhere, and keeps what it finds on a frame's first
+ * step, at either rate */
+static int sonic_ball_steps(const struct task *task, Uint32 action)
+{
+    struct task_work *work = task->work;
+    struct player *record = task->motion->record;
+    struct sonic_ball *ball = &sonic_balls[PLAYER_VARS(work)->player];
+    int steps = record->own.sonic.curled_steps;
+
+    if (frame_redrawing) {
+        if (ball->task == task && ball->frame == play_time &&
+            ball->action == action &&
+            (Uint16)(steps - ball->steps) <= frame_step_count) {
+            return ball->steps;
+        }
+    } else if (frame_step == 0) {
+        ball->task = task;
+        ball->frame = play_time;
+        ball->steps = steps;
+        ball->action = action;
+    }
+    return steps;
+}
+
+#endif
+#if REGION <= REGION_JAPAN
 /* draw him while he's in view, but not while his timer has BLINK_HIDDEN
  * set. his super actions take super Sonic's textures. a spin on the ground
  * squashes him. curled up, he shows ACTION_BALL in place of his spin on the
  * steps BALL_STEP_MASK picks. at full speed and in a spin on the ground,
  * copies trail him, each with a third less alpha than the one before */
+#else
+/* draw him while he's in view, but not while his timer has BLINK_HIDDEN
+ * set. his super actions take super Sonic's textures. a spin on the ground
+ * squashes him. curled up, he shows ACTION_BALL in place of his spin on the
+ * steps BALL_STEP_MASK picks. while the game is paused, this draws his
+ * shadow too */
+#endif
 static void sonic_draw(struct task *task)
 {
     struct task_work *work = task->work;
     struct task_motion *motion = task->motion;
     struct player *record = motion->record;
     Uint32 action;
+#if REGION <= REGION_JAPAN
     Float frame;
     Float frames;
     int i;
+#endif
 
     if (!draw_in_view(work->pos.x, work->pos.y, work->pos.z, 15.0F)) {
         return;
@@ -4334,13 +4596,24 @@ static void sonic_draw(struct task *task)
             event_motions_draw(work);
         } else {
             if (record->anim.state != PLAYER_ANIM_BLENDING) {
+#ifdef NONMATCHING
+                /* a split frame's second picture picks the ball by the count
+                 * the frame's first picture picked it by */
+                if ((work->flags & PLAYER_BALL) &&
+                    action != ACTION_SUPER_BALL &&
+                    (sonic_ball_steps(task, action) & BALL_STEP_MASK)) {
+                    action = ACTION_BALL;
+                }
+#else
                 if ((work->flags & PLAYER_BALL) &&
                     action != ACTION_SUPER_BALL &&
                     (record->own.sonic.curled_steps & BALL_STEP_MASK)) {
                     action = ACTION_BALL;
                 }
+#endif
                 draw_action(record->anim.actions[action].action,
                             record->anim.frame);
+#if REGION <= REGION_JAPAN
                 if (action == ACTION_FULL_SPEED ||
                     (action == ACTION_SPIN &&
                      (work->flags & PLAYER_ON_GROUND))) {
@@ -4365,6 +4638,16 @@ static void sonic_draw(struct task *task)
                     color.a = 0.0F;
                     njSetConstantMaterial(&color);
                 }
+#else
+                {
+                    /* @hack redundant: the color of the copies that trail
+                     * him in Japan's release, which nothing here uses. it
+                     * takes 16 bytes of the frame (ADD #-20,R15 at
+                     * 0x8c0ae184); without it the frame is 16 bytes and 10
+                     * of 302 words differ */
+                    NJS_ARGB color;
+                }
+#endif
             } else {
                 draw_action(record->anim.blend, record->anim.frame);
             }
@@ -4376,6 +4659,12 @@ static void sonic_draw(struct task *task)
     }
     draw_set_palette(0);
     draw_attr_restore();
+#if REGION > REGION_JAPAN
+    /* his step, which a paused game doesn't run, draws his shadow */
+    if (stage_paused()) {
+        shadow_draw_found(work, &record->shadow);
+    }
+#endif
 }
 
 /* choose his standing action. he fidgets after FIDGET_STEPS idle. on a
@@ -4407,6 +4696,9 @@ static void sonic_set_stand_action(struct task_work *work,
         } else if (record->idle_steps > FIDGET_STEPS) {
             record->idle_steps = 0;
             record->anim.action = ACTION_FIDGET_START;
+#if REGION > REGION_JAPAN
+            player_idle_voice(work);
+#endif
         }
     } else if (!(record->ground_flags & WORLD_NO_SLOPE) &&
                cosine > njCos(LEAN_SLOPE)) {
@@ -4597,11 +4889,24 @@ static void sonic_ledge_move(struct task_work *work, struct task_motion *motion,
     } else if (record->speed.x > 0.0F) {
         if (record->anim.frame >= 0.0F && record->anim.frame < LEDGE_HALFWAY) {
             record->anim.frame += HANG_FRAME_STEP;
+#if REGION <= REGION_JAPAN
             if (record->anim.frame == LEDGE_HALFWAY &&
                 !player_read_stick(work, NULL, NULL)) {
                 work->mode = SONIC_LEDGE;
                 record->speed.x = 0.0F;
             }
+#else
+            if (record->anim.frame == LEDGE_HALFWAY &&
+                !player_read_stick(work, NULL, NULL)) {
+                work->mode = SONIC_LEDGE;
+                record->speed.x = 0.0F;
+            } else if (record->anim.frame == LEDGE_HALFWAY) {
+                if (((Uint32)play_time_get() & LEDGE_SOUND_MASK) <
+                    LEDGE_SOUND_STEPS) {
+                    sound_play(SE_LEDGE_MOVE, 0, 0, 0);
+                }
+            }
+#endif
         } else {
             record->anim.frame += HANG_FRAME_STEP;
             if (record->anim.frame >= LEDGE_FRAMES) {
@@ -4627,11 +4932,24 @@ static void sonic_ledge_move(struct task_work *work, struct task_motion *motion,
             if (record->anim.frame < 0.0F) {
                 record->anim.frame = LEDGE_LAST;
             }
+#if REGION <= REGION_JAPAN
             if (record->anim.frame == LEDGE_LAST &&
                 !player_read_stick(work, NULL, NULL)) {
                 work->mode = SONIC_LEDGE;
                 record->speed.x = 0.0F;
             }
+#else
+            if (record->anim.frame == LEDGE_LAST &&
+                !player_read_stick(work, NULL, NULL)) {
+                work->mode = SONIC_LEDGE;
+                record->speed.x = 0.0F;
+            } else if (record->anim.frame == LEDGE_LAST) {
+                if (((Uint32)play_time_get() & LEDGE_SOUND_MASK) <
+                    LEDGE_SOUND_STEPS) {
+                    sound_play(SE_LEDGE_MOVE, 0, 0, 0);
+                }
+            }
+#endif
         }
     } else {
         record->speed.x = 0.0F;
@@ -4821,7 +5139,12 @@ static void sonic_edit(struct task_work *work, struct task_motion *motion,
         y = (Float)(pad_records[PLAYER_VARS(work)->player].y1 << 8);
         if (x > PAD_DEAD_ZONE || x < -PAD_DEAD_ZONE || y > PAD_DEAD_ZONE ||
             y < -PAD_DEAD_ZONE) {
+#ifdef NONMATCHING
+            /* faster: compute sign directly instead of y / njSqrt(y * y) */
+            sign = y != 0.0F ? (y < 0.0F ? -1.0F : 1.0F) : 0.0F;
+#else
             sign = y != 0.0F ? y / njSqrt(y * y) : 0.0F;
+#endif
             work->pos.y -= sign * PLAYER_EDIT_SPEED;
         }
     } else {
@@ -4913,6 +5236,7 @@ static void sonic_homing(struct task_work *work, struct task_motion *motion,
         player_accel_ground(work, motion, record);
         player_apply_accel(work, motion, record);
     } else {
+#if REGION <= REGION_JAPAN
         if ((rival = player_find_rival(PLAYER_VARS(work)->player)) != -1) {
             best = player_work[rival];
             to.x = work->pos.x - best->pos.x;
@@ -4930,6 +5254,25 @@ static void sonic_homing(struct task_work *work, struct task_motion *motion,
             best_distance = TARGET_RANGE * TARGET_RANGE;
             best = NULL;
         }
+#else
+        if ((rival = player_find_rival(PLAYER_VARS(work)->player)) != -1) {
+            best = player_work[rival];
+            to.x = work->pos.x - best->pos.x;
+            to.y = work->pos.y - best->pos.y;
+            to.z = work->pos.z - best->pos.z;
+            best_distance = njScalor2(&to);
+            if (angle_distance(work->ang.y, (Angle)(atan2f(-to.z, -to.x) *
+                                                    ANGLE_PER_RADIAN)) >
+                    HOMING_CONE ||
+                !(best_distance < HOMING_RANGE * HOMING_RANGE)) {
+                best = NULL;
+                best_distance = HOMING_RANGE * HOMING_RANGE;
+            }
+        } else {
+            best = NULL;
+            best_distance = HOMING_RANGE * HOMING_RANGE;
+        }
+#endif
         for (; near->work != NULL; near++) {
             /* @hack spelling: shape set inside the copy of its center, which
              * keeps 32 in R8 (MOV #32,R8 at 0x8c0b5e8e); set in a statement
@@ -4982,8 +5325,29 @@ static void sonic_homing(struct task_work *work, struct task_motion *motion,
             }
         }
         njUnitVector(&to);
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+        /* faster: compute horiz = sqrt(1 - to.y^2) and FSCA(ang.y) once */
+        {
+            Float horiz_sq = 1.0F - (to.y * to.y);
+            Float horiz = horiz_sq > 0.0F ? shz_sqrtf_fsrra(horiz_sq) : 0.0F;
+            shz_sincos_t sc = zam_fsca(work->ang.y);
+
+            to.x = sc.cos * horiz;
+            to.z = sc.sin * horiz;
+        }
+#else
+        {
+            Float horiz = njSqrt(1.0F - (to.y * to.y));
+
+            to.x = njCos(work->ang.y) * horiz;
+            to.z = njSin(work->ang.y) * horiz;
+        }
+#endif
+#else
         to.x = njCos(work->ang.y) * njSqrt(1.0F - (to.y * to.y));
         to.z = njSin(work->ang.y) * njSqrt(1.0F - (to.y * to.y));
+#endif
         if (record->upgrades & PLAYER_SONIC_SUPER) {
             speed = SUPER_HOMING_SPEED;
         } else {
@@ -5061,6 +5425,30 @@ static struct task_work *sonic_restart_attack(struct task_work *work,
     return best;
 }
 
+#ifdef NONMATCHING
+/* faster: test squared magnitude and normalize in one FSRRA pass instead of
+ * calling njScalor followed by njUnitVector */
+static inline Bool sonic_try_unit_vec(NJS_VECTOR *v)
+{
+#ifdef DREAMCAST
+    shz_vec3_t vec = zam_load_vec3(v);
+    Float mag_sq = shz_vec3_magnitude_sqr(vec);
+
+    if (mag_sq <= 0.0F) {
+        return FALSE;
+    }
+    zam_store_vec3(v, shz_vec3_scale(vec, shz_inv_sqrtf_fsrra(mag_sq)));
+    return TRUE;
+#else
+    if (njScalor(v) == 0.0F) {
+        return FALSE;
+    }
+    njUnitVector(v);
+    return TRUE;
+#endif
+}
+#endif
+
 /* move him on a light attack at what sonic_restart_attack finds. he flies
  * on straight until curled_steps reaches ATTACK_STRAIGHT_STEPS. then he
  * flies at ATTACK_SPEED, turned from the way he moves toward the target by
@@ -5092,6 +5480,29 @@ static Bool sonic_light_attack(struct task_work *work,
             njAddVector(&to, &best->pos);
         }
         njSubVector(&to, &work->pos);
+#ifdef NONMATCHING
+        /* faster: single FIPR + FSRRA per vector instead of njScalor +
+         * njUnitVector pairs */
+        if (!sonic_try_unit_vec(&to)) {
+            to.x = -world_gravity.x;
+            to.y = -world_gravity.y;
+            to.z = -world_gravity.z;
+        }
+        way = motion->speed;
+        if (!sonic_try_unit_vec(&way)) {
+            way = to;
+        }
+        inertia = ATTACK_INERTIA;
+        pull = ((record->own.sonic.curled_steps & (ATTACK_PULL_STEPS - 1)) *
+                ATTACK_PULL_GAIN) +
+               ATTACK_PULL_LEAST;
+        to.x = (way.x * inertia) + (to.x * pull);
+        to.y = (way.y * inertia) + (to.y * pull);
+        to.z = (way.z * inertia) + (to.z * pull);
+        if (!sonic_try_unit_vec(&to)) {
+            to = way;
+        }
+#else
         if (njScalor(&to) == 0.0F) {
             to.x = -world_gravity.x;
             to.y = -world_gravity.y;
@@ -5121,6 +5532,7 @@ static Bool sonic_light_attack(struct task_work *work,
         } else {
             njUnitVector(&to);
         }
+#endif
         to.x *= ATTACK_SPEED;
         to.y *= ATTACK_SPEED;
         to.z *= ATTACK_SPEED;
@@ -5172,6 +5584,19 @@ static void sonic_light_dash(struct task_work *work, struct task_motion *motion,
         njAddVector(&to, &shape->center);
         njSubVector(&to, &work->pos);
         njUnitVector(&to);
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+        /* faster: compare dot(dir, to) against cos(RING_CONE = 0x3000) instead
+         * of calling vector_angle (acosf) for every candidate ring */
+        (void)angle;
+        if (shz_vec3_dot(zam_load_vec3(&dir), zam_load_vec3(&to)) >=
+            0.38268343F) {
+            if (best == NULL || near->distance < best_distance) {
+                best = ring;
+                best_distance = near->distance;
+            }
+        }
+#else
         angle = vector_angle(&dir, &to, NULL);
         if (angle <= RING_CONE) {
             if (best == NULL || near->distance < best_distance) {
@@ -5179,6 +5604,16 @@ static void sonic_light_dash(struct task_work *work, struct task_motion *motion,
                 best_distance = near->distance;
             }
         }
+#endif
+#else
+        angle = vector_angle(&dir, &to, NULL);
+        if (angle <= RING_CONE) {
+            if (best == NULL || near->distance < best_distance) {
+                best = ring;
+                best_distance = near->distance;
+            }
+        }
+#endif
     }
     if (best == NULL) {
         return;
@@ -5200,7 +5635,12 @@ static void sonic_light_dash(struct task_work *work, struct task_motion *motion,
     } else if (best_distance < DASH_STEP_LEAST) {
         best_distance = DASH_STEP_LEAST;
     }
+#ifdef NONMATCHING
+    /* faster: compare squared length against 1.0F without taking a sqrt */
+    if (!(njScalor2(&to) > 1.0F)) {
+#else
     if (!(njScalor(&to) > 1.0F)) {
+#endif
         to = motion->speed;
     }
     njUnitVector(&to);
@@ -5338,10 +5778,15 @@ static Bool sonic_follow_event(struct task_work *work,
     struct event_work *event = work->event;
 
     switch (event->action) {
+#if REGION <= REGION_JAPAN
     case EVENT_ACTION_DONE:
+#endif
     case EVENT_ACTION_RUN:
     case EVENT_ACTION_MOVE:
     case EVENT_ACTION_PUSH:
+#if REGION > REGION_JAPAN
+    case EVENT_ACTION_DONE:
+#endif
         work->flags |= PLAYER_EVENT_DRIVEN;
         break;
     case EVENT_ACTION_TURN_TO:
@@ -5677,7 +6122,13 @@ static Bool sonic_try_request(struct task_work *work,
     case PLAYER_MODE_KNOCK_BACK:
         work->mode = SONIC_CRASH;
         record->anim.action = ACTION_CRASH;
+#if REGION <= REGION_JAPAN
         sound_play(SE_CRASH, 0, 0, 0);
+#else
+        if (PLAYER_VARS(work)->player == 0) {
+            sound_play(SE_CRASH, 0, 0, 0);
+        }
+#endif
         record->own.sonic.dash_steps = 0;
         player_crash_burst(work);
         work->flags &= ~(PLAYER_ON_PATH | PLAYER_ATTACKING);
@@ -5977,7 +6428,13 @@ static Bool sonic_try_request_holding(struct task_work *work,
         sonic_let_go(work, motion, record);
         work->mode = SONIC_CRASH;
         record->anim.action = ACTION_CRASH;
+#if REGION <= REGION_JAPAN
         sound_play(SE_CRASH, 0, 0, 0);
+#else
+        if (PLAYER_VARS(work)->player == 0) {
+            sound_play(SE_CRASH, 0, 0, 0);
+        }
+#endif
         record->own.sonic.dash_steps = 0;
         player_crash_burst(work);
         work->flags &= ~(PLAYER_ON_PATH | PLAYER_ATTACKING);
@@ -6257,6 +6714,9 @@ static Bool sonic_try_light_dash(struct task_work *work,
         work->mode = SONIC_LIGHT_DASH;
         record->anim.action = ACTION_LIGHT_DASH;
         record->own.sonic.dash_steps = LIGHT_DASH_STEPS;
+#if REGION > REGION_JAPAN
+        record->own.sonic.steps = 0;
+#endif
         record->speed.x = LIGHT_DASH_SPEED;
         work->flags &= ~PLAYER_ATTACKING;
         work->flags |= PLAYER_GUARD;
@@ -6367,6 +6827,7 @@ static Bool sonic_try_grab(struct task_work *work, struct task_motion *motion,
                     pad_grab_buttons)) {
         if ((flags = player_carry_flags(work)) != 0) {
             switch (player_face_wall(work, motion)) {
+#if REGION <= REGION_JAPAN
             /* @hack spelling: PLAYER_WALL_HEAD_ON's label first, which ends the
              * compares with a BF past the arm, so the arm follows them (BF
              * at 0x8c0b8430); in enum order, a BT to the arm and a BRA past
@@ -6375,6 +6836,12 @@ static Bool sonic_try_grab(struct task_work *work, struct task_motion *motion,
             case PLAYER_WALL_AWAY:
             case PLAYER_WALL_ACROSS:
             case PLAYER_WALL_ASKEW:
+#else
+            case PLAYER_WALL_HEAD_ON:
+            case PLAYER_WALL_ASKEW:
+            case PLAYER_WALL_ACROSS:
+            case PLAYER_WALL_AWAY:
+#endif
                 if (flags & PLAYER_CAN_PUSH) {
                     work->mode = SONIC_GRIP;
                     record->anim.action = ACTION_GRIP_START;
@@ -6482,7 +6949,9 @@ static Bool sonic_try_release(struct task_work *work,
                               struct task_motion *motion, struct player *record)
 {
     struct near_task *near;
+#if REGION <= REGION_JAPAN
     struct near_task *each;
+#endif
     struct task_work *held;
     struct task_work *target;
     struct collision_shape *shape;
@@ -6510,6 +6979,7 @@ static Bool sonic_try_release(struct task_work *work,
         held = record->held->work;
         if (held != NULL) {
             held->flags &= ~CARRY_HELD;
+#if REGION <= REGION_JAPAN
             each = near;
             target = each->work;
             distance = each->distance;
@@ -6519,6 +6989,16 @@ static Bool sonic_try_release(struct task_work *work,
                     target = each->work;
                 }
             }
+#else
+            target = near->work;
+            distance = near->distance;
+            for (; near->work != NULL; near++) {
+                if (near->distance < distance) {
+                    distance = near->distance;
+                    target = near->work;
+                }
+            }
+#endif
             shape = target->collision->shapes;
             toss.x = target->pos.x + shape->center.x - work->pos.x;
             toss.y = target->pos.y + shape->center.y - work->pos.y;
@@ -6558,6 +7038,9 @@ static Bool sonic_try_release(struct task_work *work,
         held = record->held->work;
         if (held != NULL) {
             held->flags &= ~CARRY_HELD;
+#if REGION > REGION_JAPAN
+            player_put_down_clear(work, held, record);
+#endif
         }
         work->flags &= ~PLAYER_HOLDING;
         record->held = NULL;
@@ -6685,12 +7168,17 @@ static void sonic_carry(struct task_work *work, struct task_motion *motion,
     hands.x -= held->collision->shapes->center.x;
     hands.y -= held->collision->shapes->center.y;
     hands.z -= held->collision->shapes->center.z;
+#ifdef NONMATCHING
+    zam_vec3_turn_yxz(work->ang.x, 0x8000 - work->ang.y, work->ang.z, &hands,
+                      &offset);
+#else
     njPushMatrix(&_unit_matrix_);
     TURN(njRotateZ, work->ang.z);
     TURN(njRotateX, work->ang.x);
     TURN(njRotateY, 0x8000 - work->ang.y);
     njCalcVector(NULL, &hands, &offset);
     njPopMatrix(1);
+#endif
     njAddVector(&held->pos, &offset);
 }
 
@@ -7191,12 +7679,17 @@ static void sonic_look_step(struct task *task)
             facing.y = facing.z = 0.0F;
             facing.x = 1.0F;
             player_turn_to_world(owner, &facing);
+#ifdef NONMATCHING
+            zam_vec3_turn_yxz(target->ang.x, target->ang.y, target->ang.z,
+                              &event->look_pos, &direction);
+#else
             njPushMatrix(&_unit_matrix_);
             TURN(njRotateZ, target->ang.z);
             TURN(njRotateX, target->ang.x);
             TURN(njRotateY, target->ang.y);
             njCalcVector(NULL, &event->look_pos, &direction);
             njPopMatrix(1);
+#endif
             njAddVector(&direction, &target->pos);
             njSubVector(&direction, &shape->center);
             vector_get_angles(&direction, &facing, angles);
@@ -7501,3 +7994,15 @@ static void sonic_super_start(struct task *task)
     task->destructor = sonic_super_destroy;
     task->step = sonic_super_step;
 }
+
+#if REGION > REGION_JAPAN
+void sonic_uncurl(struct task_work *work, struct player *record)
+{
+    if (work->flags & PLAYER_BALL) {
+        work->mode = SONIC_WALK;
+        record->anim.action = ACTION_UNCURL;
+        work->flags &= ~PLAYER_ATTACKING;
+    }
+}
+
+#endif

@@ -71,9 +71,11 @@ extern "C" uint32_t VU1Model_CodeEnd __attribute__((section(".vudata")));
 
 /* the walk's figures (engine/psp/sa1/walk.h) */
 extern "C" uint32_t ps2_walk_load_us, ps2_walk_light_us;
+/* the log kept on a console's card as it goes (engine/ps2/report.c) */
+extern "C" void ps2_log_commit(void);
 /* the model path's figures (engine/ps2/sa1/models.h) */
 extern "C" uint32_t ps2_models_drawn, ps2_models_points, ps2_models_boxes, ps2_models_corners, ps2_models_ee,
-    ps2_models_built, ps2_models_cached_corners, ps2_models_volatile, ps2_models_new_uv;
+    ps2_models_built, ps2_models_cached_corners, ps2_models_volatile, ps2_models_new_uv, ps2_models_settled;
 extern "C" uint32_t ps2_models_short, ps2_models_emptied, ps2_models_room, ps2_models_kept;
 extern "C" void ps2_models_heap_look(void);
 /* the heap's room (engine/ps2/heap.cpp) */
@@ -184,7 +186,8 @@ static_assert(12 + VU_CORNERS * 7 + 1 <= VU_OFFSET, "a strip batch passes VU1's 
  * the strip program's; and a model batch's head, in qwords, its GIF tag
  * the last: its corners, three qwords each, which become what each sends
  * in place, fit in 352 with it */
-constexpr uint32_t VU_MODEL_AT = 512, VU_MODEL_HEAD = 16;
+constexpr uint32_t VU_MODEL_AT = 512, VU_MODEL_HEAD = 18, VU_MODEL_TAG = VU_MODEL_HEAD - 1,
+                   VU_MODEL_FAN = VU_MODEL_HEAD - 2;
 static_assert(VU_MODEL_HEAD + PS2_VU_CORNERS * 3 <= VU_OFFSET, "a model batch passes VU1's buffer");
 static_assert(PS2_VU_CORNERS * 3 <= 255, "a model batch's corners pass an UNPACK's count");
 /* the corners of the strips kept for the picture's end */
@@ -200,8 +203,12 @@ constexpr uint32_t SIDE_MOST = 1024;
 /* the longest side a texture mirrored past 1 has a mirrored copy made of */
 constexpr uint32_t MIRROR_MOST = 128;
 /* the heap's room, past a copy's, under which a texture repeats rather than
- * take a mirrored copy */
-constexpr uint32_t MIRROR_HEAP_KEEP = 1024U << 10;
+ * take a mirrored copy: the model cache's (models.h's MODELS_HEAP_KEEP), so
+ * a copy never takes the cache under MODELS_HEAP_SHORT. a mirror is how the
+ * picture looks, the cache only how fast it comes: at 1 MB, Sky Deck's 400
+ * KB of room left its stair rollers' texture repeated, the stripes of its
+ * far half where the near half's grey mirrors */
+constexpr uint32_t MIRROR_HEAP_KEEP = 320U << 10;
 /* the PowerVR's registers a picture's fog reads, by their places among the
  * PVR's (engine/sa1/records.c) */
 constexpr uint32_t FOG_COLOR = 0xb0;
@@ -221,6 +228,13 @@ struct Texture {
     float su = 1.0F, sv = 1.0F; /* the image's share of the stored sides */
     uint8_t tw = 0, th = 0; /* the stored sides' log2 */
     bool cuts = false;
+    /* a movie's picture: its texels the IPU's 16 by 16 blocks (texels_blocks),
+     * each sent to its place by a transfer of its own, and the decoder's
+     * memory, which the texture never frees */
+    bool ipu_blocks = false;
+    /* whether every texel is clear or solid, at every level and in its
+     * CLUT: no alpha between, as a 16-bit texture's (alphas_whole) */
+    bool whole = false;
     /* the copies mirrored in u, in v, and in both, made at their first use */
     Texture *mirrored[3] = {nullptr, nullptr, nullptr};
     /* its place in the GS's memory, in blocks, -1 where it lies there no
@@ -267,13 +281,25 @@ struct Draw {
      * 1, in 16ths: by its texels' density on the model (draw_of) */
     bool mip = false;
     int16_t k = 0;
+    /* a blend whose solid pixels write the depth, and the rest the color
+     * alone (solid_once) */
+    bool solid = false;
 
     bool same(const Draw &o) const
     {
         return texture == o.texture && decal == o.decal && alpha == o.alpha && clamp_u == o.clamp_u &&
                clamp_v == o.clamp_v && linear == o.linear && cut == o.cut && blend == o.blend && src == o.src &&
                dst == o.dst && depth == o.depth && depth_write == o.depth_write && offset == o.offset &&
-               fog == o.fog && mip == o.mip && k == o.k;
+               fog == o.fog && mip == o.mip && k == o.k && solid == o.solid;
+    }
+
+    /* the same, but for K, TEX1's alone */
+    bool same_but_k(const Draw &o) const
+    {
+        return texture == o.texture && decal == o.decal && alpha == o.alpha && clamp_u == o.clamp_u &&
+               clamp_v == o.clamp_v && linear == o.linear && cut == o.cut && blend == o.blend && src == o.src &&
+               dst == o.dst && depth == o.depth && depth_write == o.depth_write && offset == o.offset &&
+               fog == o.fog && mip == o.mip && solid == o.solid;
     }
 };
 
@@ -348,6 +374,9 @@ struct Held {
     /* the walk's place and screen of the moment, and its state */
     Placed place{};
     bool place_kept = false;
+    /* changes with the place, the screen or a blend's place: model_make's
+     * words of the place are made again only then */
+    uint32_t place_serial = 1;
     psp_state state{};
     std::vector<Placed> places;
     std::vector<Later> later;
@@ -420,12 +449,17 @@ struct Held {
          * sorts by its first pass's keys, right after it */
         const Texture *by;
         uint32_t second;
-        /* a cached batch's corners, which go by a REF of their own from
-         * the caller's memory after the staging's words to ext_at */
-        const void *ext = nullptr;
-        uint32_t ext_at = 0, ext_qwords = 0;
+        /* its cached batches' corners, exts' ext_count from ext_first,
+         * which go by REFs of their own from the caller's memory, each
+         * after the staging's words to its at */
+        uint32_t ext_first = 0, ext_count = 0;
     };
     std::vector<Deferred> deferred;
+    struct Ext {
+        const void *corners;
+        uint32_t at, qwords;
+    };
+    std::vector<Ext> exts;
     std::vector<uint32_t> deferred_order;
     /* the picture's palettes, by their keys, as VU1 takes them, two
      * pictures' rooms in turn; the one the open draw lights by */
@@ -435,6 +469,8 @@ struct Held {
     /* textures dropped while a deferred draw holds them: they go once the
      * draws are sent */
     std::vector<Texture *> doomed;
+    /* the textures psp_texture_free_later frees at the picture's end */
+    std::vector<uint32_t> freed_later;
     /* the texture room's ring: where the next texture goes */
     uint32_t ring_at = 0, ring_wraps = 0;
     uint32_t deferred_most = 0, flushed_early = 0;
@@ -442,6 +478,14 @@ struct Held {
     uint32_t distinct = 0, opaque_sends = 0, staging_most = 0;
     /* the strips the walk's cut sent VU1, the triangles it cut on the EE,
      * and the triangles the blends' sort took */
+    /* apply's calls, and those the last draw's state served */
+    uint32_t applies = 0, applies_kept = 0, draws_joined = 0;
+    /* the waits for VU1 a picture's stream asked of VIF1: before a DIRECT
+     * of registers, and before a texture's texels. each leaves VU1 idle
+     * while VIF1 brings the next batch: 310 a picture in the Mystic Ruins
+     * event on the console. a FLUSHE there, which waits for VU1's program
+     * alone and not PATH1's transfer, drew the same and was no faster */
+    uint32_t flushes = 0, flushes_texels = 0;
     uint32_t cut_vu = 0, cut_ee = 0, blend_triangles = 0, blend_strips = 0, batches_cached = 0, blend_batches = 0;
     /* the triangles the EE's own path took, by where they came from: the
      * walk's cut, its kept strips, the scene's batches in the world, and
@@ -455,6 +499,11 @@ struct Held {
     uint32_t blend_lit = 0;
     /* MIPTBP1 and MIPTBP2 as last sent */
     uint64_t miptbp1 = 0, miptbp2 = 0;
+    /* the draw apply last sent the registers of, while applied_ok: a draw
+     * of its state again sends nothing, and one apart in its K alone sends
+     * TEX1 alone. what else sends those registers clears applied_ok */
+    Draw applied;
+    bool applied_ok = false;
     /* the last draw begun waits in the list, for its offset pass to follow */
     bool base_deferred = false;
     /* whether the picture sent VU1 its fog table */
@@ -464,6 +513,8 @@ struct Held {
     uint32_t model_head = 0, model_unpack = 0;
     uint64_t model_prim = 0;
     bool model_open = false;
+    /* a meshset's batches open (ps2_vu_set_open), under model_terms */
+    bool set_open = false;
     /* the palette in VU1's memory, by ps2_vu_palette's key, none at a
      * picture's open; and the picture's sends of one */
     uint32_t vu_palette = UINT32_MAX;
@@ -553,6 +604,21 @@ constexpr uint32_t CHCR_STR = 0x100;
 /* the buffer the display shows from the next blank after the GS draws it,
  * or -1: flip_at_blank */
 volatile int32_t flip_pending = -1;
+/* a picture's end's waits, for the log's report: the EE's for the last
+ * picture's flip and for VIF1's DMA after it, in us, and the time from a
+ * picture's last stream to the blank that showed it, in the EE's cycles,
+ * which the blank's handler reads as the clock's own count, the clock's
+ * sums being the game thread's */
+uint32_t flip_wait_us, vif_wait_us;
+volatile uint32_t last_sent_cycles, sent_to_flip_cycles, flips_timed;
+
+inline uint32_t cycles()
+{
+    uint32_t count;
+
+    __asm__ volatile("mfc0 %0, $9" : "=r"(count));
+    return count;
+}
 
 uint32_t vif_code(uint32_t command, uint32_t num, uint32_t immediate)
 {
@@ -649,6 +715,9 @@ void stuck(const char *what)
                     static_cast<unsigned>(end[4 * q]), static_cast<unsigned>(end[4 * q + 1]),
                     static_cast<unsigned>(end[4 * q + 2]), static_cast<unsigned>(end[4 * q + 3]));
         }
+        /* a console's card keeps the words now, where the wait goes on
+         * for good (report.c) */
+        ps2_log_commit();
     }
 }
 
@@ -710,13 +779,8 @@ void send_stream(Held &r, bool last);
 
 /* room for count words in the open CNT tag: a stream that would fill goes
  * at once, and a tag that would pass its most closes */
-void room(Held &r, uint32_t count)
+void room_made(Held &r, uint32_t count)
 {
-    /* the staging has no tags, and each draw saw its room at its start
-     * (begin_draw) */
-    if (!r.chain) {
-        return;
-    }
     if (r.at + count + STREAM_SPARE > STREAM_QWORDS * 4) {
         send_stream(r, false);
     }
@@ -725,6 +789,21 @@ void room(Held &r, uint32_t count)
         close_tag(r);
         open_tag(r);
     }
+}
+
+/* the staging has no tags, and each draw saw its room at its start
+ * (begin_draw). most calls find the tag open and room in it and in the
+ * stream, and return here, where room_made's call made a frame each time */
+inline void room(Held &r, uint32_t count)
+{
+    if (!r.chain) {
+        return;
+    }
+    if (r.tag >= 0 && r.at + count + STREAM_SPARE <= STREAM_QWORDS * 4 &&
+        (r.at - static_cast<uint32_t>(r.tag) + count) / 4 + 2 <= TAG_MOST) {
+        return;
+    }
+    room_made(r, count);
 }
 
 /* one of VIF1's own codes */
@@ -746,6 +825,7 @@ u64 *gif(Held &r, uint32_t qwords)
         if (r.vu_since) {
             put(r, vif_code(VIF_FLUSH, 0, 0));
             r.vu_since = false;
+            r.flushes++;
         }
         /* a DIRECT's qwords start at a qword's start */
         while (r.at % 4 != 3) {
@@ -776,6 +856,7 @@ void send_texels(Held &r, const void *texels, uint32_t qwords)
         if (r.vu_since) {
             put(r, vif_code(VIF_FLUSH, 0, 0));
             r.vu_since = false;
+            r.flushes_texels++;
         }
         while (r.at % 4 != 3) {
             put(r, 0);
@@ -822,8 +903,12 @@ void send_stream(Held &r, bool last)
                 said = true;
             }
         }
+        uint32_t flipped = sceKernelGetSystemTimeLow();
+
+        flip_wait_us += flipped - began;
+        vif_wait();
+        vif_wait_us += sceKernelGetSystemTimeLow() - flipped;
     }
-    vif_wait();
     /* what was let go goes a picture on, at a picture's last stream: a
      * stream the ring's fill sends early comes before the picture's
      * deferred draws and sorted blends, which may still read a batch let go
@@ -851,6 +936,9 @@ void send_stream(Held &r, bool last)
     *D1_QWC = 0;
     *D1_TADR = physical(words(r));
     *D1_CHCR = 0x105; /* from memory, a chain, no tags to VIF1 */
+    if (last) {
+        last_sent_cycles = cycles();
+    }
     r.writing ^= 1;
     r.out_words = r.stream[r.writing];
     r.at = 0;
@@ -1011,11 +1099,41 @@ void size_texture(Texture *t)
                 (t->clut_colors == 0 ? 0 : t->clut_colors == 16 ? blocks_of(8, 2, GS_PSM_CT32) : blocks_of(16, 16, GS_PSM_CT32));
 }
 
+/* t out of the GS's memory: the room it took serves another. a fixed
+ * texture lies in no list, and erasing the end, where t isn't there, was
+ * undefined */
 void unplace(Held &r, Texture *t)
 {
     if (t->block >= 0) {
-        r.resident.erase(std::find(r.resident.begin(), r.resident.end(), t));
+        auto it = std::find(r.resident.begin(), r.resident.end(), t);
+
+        if (it != r.resident.end()) {
+            r.resident.erase(it);
+        }
         t->block = -1;
+    }
+}
+
+/* a movie's picture to the GS's memory at block: the IPU's 16 by 16
+ * blocks of 32 bits, a block's rows one after another and the blocks in
+ * rows of the picture's, each block a transfer to its own place, so the
+ * EE copies none of them */
+void transfer_blocks(Held &r, uint32_t block, uint32_t tbw, uint32_t w, uint32_t h, const void *bytes)
+{
+    uint64_t values[2] = {GS_SETREG_BITBLTBUF(0, 0, 0, block, tbw, GS_PSM_CT32), GS_SETREG_TRXREG(16, 16)};
+    uint64_t names[2] = {GS_BITBLTBUF, GS_TRXREG};
+    const uint8_t *from = static_cast<const uint8_t *>(bytes);
+
+    send_registers(r, values, names, 2);
+    for (uint32_t by = 0; by < h; by += 16) {
+        for (uint32_t bx = 0; bx < w; bx += 16) {
+            uint64_t place[2] = {GS_SETREG_TRXPOS(0, 0, bx, by, 0), 0};
+            uint64_t place_names[2] = {GS_TRXPOS, GS_TRXDIR};
+
+            send_registers(r, place, place_names, 2);
+            send_texels(r, from, 16 * 16 * 4 / 16);
+            from += 16 * 16 * 4;
+        }
     }
 }
 
@@ -1093,14 +1211,19 @@ bool place(Held &r, Texture *t)
         }
         uint32_t end = static_cast<uint32_t>(at) + t->blocks;
 
-        for (size_t i = r.resident.size(); i-- > 0;) {
-            Texture *o = r.resident[i];
+        /* the resident lie by their blocks, none over another, so their ends
+         * run in order too: those over the room are one run of them, found
+         * by a search where each bind once looked at all */
+        auto first_over = std::partition_point(r.resident.begin(), r.resident.end(), [at](const Texture *o) {
+            return static_cast<uint32_t>(o->block) + o->blocks <= static_cast<uint32_t>(at);
+        });
+        auto past_over = first_over;
 
-            if (o != t && static_cast<uint32_t>(o->block) < end &&
-                static_cast<uint32_t>(o->block) + o->blocks > static_cast<uint32_t>(at)) {
-                unplace(r, o);
-            }
+        while (past_over != r.resident.end() && static_cast<uint32_t>((*past_over)->block) < end) {
+            (*past_over)->block = -1;
+            ++past_over;
         }
+        r.resident.erase(first_over, past_over);
         r.ring_at = end;
     }
     t->block = at;
@@ -1110,7 +1233,10 @@ bool place(Held &r, Texture *t)
                           t);
     }
     /* the texels, each level's, then the CLUT after them */
-    for (uint32_t l = 0; l < t->levels; l++) {
+    if (t->ipu_blocks) {
+        transfer_blocks(r, static_cast<uint32_t>(at), t->gs.TBW, t->gs.Width, t->gs.Height, t->gs.Mem);
+    }
+    for (uint32_t l = 0; !t->ipu_blocks && l < t->levels; l++) {
         const Texture::Level &v = t->level[l];
 
         transfer(r, static_cast<uint32_t>(at) + v.at, v.tbw, t->gs.PSM, v.w, v.h, v.mem);
@@ -1136,7 +1262,7 @@ bool place(Held &r, Texture *t)
 /* send what d changes of the registers. a texture binds first, which may
  * send its texels ahead of the draw. tfx overrides the draw's texture
  * function where it isn't -1 */
-void apply(Held &r, const Draw &d)
+void apply_state(Held &r, const Draw &d)
 {
     uint64_t values[12], names[12];
     int count = 0;
@@ -1144,6 +1270,26 @@ void apply(Held &r, const Draw &d)
     uint64_t miptbp1 = r.miptbp1, miptbp2 = r.miptbp2;
     bool mip = false;
 
+    r.applies++;
+    /* the sort puts draws of one state together: the last draw's state
+     * holds, its texture still bound, or differs in K alone */
+    if (r.applied_ok && r.sent && d.texture == r.bound && d.same_but_k(r.applied)) {
+        r.applies_kept++;
+        if (d.k == r.applied.k) {
+            return;
+        }
+        tex1 = d.mip ? GS_SETREG_TEX1(0, d.texture->levels - 1, d.linear ? 1 : 0, d.linear ? 4 : 2, 0, 0,
+                                      static_cast<uint64_t>(static_cast<uint16_t>(d.k) & 0xfffU))
+                     : GS_SETREG_TEX1(0, 0, d.linear ? 1 : 0, d.linear ? 1 : 0, 0, 0, 0);
+        if (tex1 != r.tex1) {
+            uint64_t name = GS_TEX1_1;
+
+            send_registers(r, &tex1, &name, 1);
+            r.tex1 = tex1;
+        }
+        r.applied = d;
+        return;
+    }
     if (d.texture != nullptr) {
         Texture *t = const_cast<Texture *>(d.texture);
         /* a texture moves only at a bind, so the texture last bound stays
@@ -1198,13 +1344,21 @@ void apply(Held &r, const Draw &d)
     bool faint = d.blend && !d.cut && d.src == SA_BLEND_SRC_ALPHA &&
                  (d.dst == SA_BLEND_ONE || d.dst == SA_BLEND_INV_SRC_ALPHA);
 
-    test = d.cut     ? GS_SETREG_TEST(1, 6, 0x40, 0, 0, 0, 1, depth_test(d.depth))
+    /* a solid batch's solid pixel writes its depth (solid_once). its alpha
+     * is a solid texel's 0x80 times the material's whole alpha, which VU1's
+     * model program makes 0x7f: 255 times 128/255 truncates to 127. GREATER
+     * than 0x80 passed no pixel, each failed to the color alone, and a
+     * model's blends hid nothing of their own: Sonic's cheek, whose texture
+     * is blue past its tan circle, sorted before the muzzle that lies over
+     * its edge, and the blue showed through as a line */
+    test = d.solid   ? GS_SETREG_TEST(1, 5, 0x7f, 1, 0, 0, 1, depth_test(d.depth))
+           : d.cut   ? GS_SETREG_TEST(1, 6, 0x40, 0, 0, 0, 1, depth_test(d.depth))
            : faint ? GS_SETREG_TEST(1, 5, FAINT, 0, 0, 0, 1, depth_test(d.depth))
                    : GS_SETREG_TEST(0, 6, 0x40, 0, 0, 0, 1, depth_test(d.depth));
     /* the dither stays off: the GS dithers only for a 16-bit screen, and
      * the screen is 32-bit (show_buffer) */
     dthe = 0;
-    zbuf = GS_SETREG_ZBUF(r.gs->ZBuffer / 8192, r.gs->PSMZ, d.depth_write && !d.blend ? 0 : 1);
+    zbuf = GS_SETREG_ZBUF(r.gs->ZBuffer / 8192, r.gs->PSMZ, d.depth_write && (!d.blend || d.solid) ? 0 : 1);
     if (mip && (!r.sent || miptbp1 != r.miptbp1 || miptbp2 != r.miptbp2)) {
         values[count] = miptbp1;
         names[count++] = GS_MIPTBP1_REG;
@@ -1256,6 +1410,21 @@ void apply(Held &r, const Draw &d)
     r.test = test;
     r.zbuf = zbuf;
     r.sent = true;
+    r.applied = d;
+    r.applied_ok = true;
+}
+
+/* d's state, where it isn't the last draw's: the sort puts draws of one
+ * state together, and a draw of the last's state, K and all, returns here
+ * before apply_state's frame is made */
+inline void apply(Held &r, const Draw &d)
+{
+    if (r.applied_ok && r.sent && d.texture == r.bound && d.k == r.applied.k && d.same_but_k(r.applied)) {
+        r.applies++;
+        r.applies_kept++;
+        return;
+    }
+    apply_state(r, d);
 }
 
 /* the deferred draws (RENDERER.md's stage 2). while a picture is open, an
@@ -1270,21 +1439,31 @@ void apply(Held &r, const Draw &d)
  * after them. blends, and the screen's own pixels after them, draw at
  * once, as before */
 void drop_now(Held &r, Texture *t);
+
+/* the textures dropped while a draw held them, now none does */
+void drop_doomed(Held &r)
+{
+    for (Texture *t : r.doomed) {
+        drop_now(r, t);
+    }
+    r.doomed.clear();
+}
 void send_palette(Held &r, uint32_t index);
 void flush_deferred(Held &r);
 
 /* a palette's entry as model.vsm reads it, from its color and offset, ARGB:
- * each's low 24 bits, red times 65536 plus green times 256 plus blue, a
- * whole number a float holds exactly; the color's alpha; and the most of the
- * offset's three, a highlight's */
+ * a channel a word, the color's red, green, blue and alpha, each a whole
+ * number, plus the offset's red, green and blue and the most of its three
+ * (a highlight's) over 256, which a float holds exactly. VU1 parts them
+ * with two conversions and a subtraction, all four at once */
 void palette_entry(float *f, uint32_t color, uint32_t offset)
 {
     uint32_t most = std::max(offset >> 16 & 0xff, std::max(offset >> 8 & 0xff, offset & 0xff));
 
-    f[0] = static_cast<float>(color & 0xffffffU);
-    f[1] = static_cast<float>(offset & 0xffffffU);
-    f[2] = static_cast<float>(color >> 24);
-    f[3] = static_cast<float>(most);
+    f[0] = static_cast<float>(color >> 16 & 0xff) + static_cast<float>(offset >> 16 & 0xff) / 256.0F;
+    f[1] = static_cast<float>(color >> 8 & 0xff) + static_cast<float>(offset >> 8 & 0xff) / 256.0F;
+    f[2] = static_cast<float>(color & 0xff) + static_cast<float>(offset & 0xff) / 256.0F;
+    f[3] = static_cast<float>(color >> 24) + static_cast<float>(most) / 256.0F;
 }
 
 /* a draw's state apart from its texture, for the sort */
@@ -1319,8 +1498,25 @@ void begin_draw(Held &r, const Draw &d, uint32_t words_most, bool palette, bool 
         apply(r, d);
         return;
     }
-    Held::Deferred rec = {d, palette ? r.palette_now : NO_PALETTE, 0, 0, false,
-                          static_cast<uint32_t>(r.deferred.size()), state_key(d), d.texture, 0};
+    uint32_t lit_by = palette ? r.palette_now : NO_PALETTE;
+
+    /* a draw of the last record's state and palette, whose words would
+     * follow its words in the staging, joins it: one record, one place in
+     * the sort and one REF where there were two */
+    if (!follows && !r.deferred.empty()) {
+        Held::Deferred &last = r.deferred.back();
+
+        if (last.second == 0 && last.end == r.parked.at && last.end != last.first && last.palette == lit_by &&
+            last.d.k == d.k && last.d.same_but_k(d)) {
+            swap_out(r);
+            r.recording = true;
+            r.base_deferred = true;
+            r.draws_joined++;
+            return;
+        }
+    }
+    Held::Deferred rec = {d, lit_by, 0, 0, false, static_cast<uint32_t>(r.deferred.size()), state_key(d), d.texture,
+                          0};
 
     if (follows) {
         const Held::Deferred &base = r.deferred.back();
@@ -1368,8 +1564,13 @@ void send_chunk(Held &r, const uint32_t *from, uint32_t count)
     for (uint32_t done = 0; done < count;) {
         uint32_t n = std::min(count - done, TAG_MOST * 4);
 
-        room(r, 8);
-        close_tag(r);
+        /* past a REF no tag is open: room's tag would close empty, as
+         * nothing, where the stream has room */
+        if (!r.chain || r.tag >= 0 || r.direct >= 0 || r.at % 4 != 0 ||
+            r.at + 8 + STREAM_SPARE > STREAM_QWORDS * 4) {
+            room(r, 8);
+            close_tag(r);
+        }
         uint32_t *t = words(r) + r.at;
 
         t[0] = n / 4 | TAG_REF << 28;
@@ -1386,7 +1587,15 @@ void flush_deferred(Held &r)
 {
     r.staging_most = std::max(r.staging_most, r.parked.at * 4);
     r.defer = false;
+    /* a picture of no deferred draws drops the doomed too, where no blend
+     * holds one: the logo's, the movies' and the title's pictures had none,
+     * so a stage's textures, and the TIM2 files they drew from, stayed to
+     * the next stage's first scene, past its loads. a soak of the title's
+     * demos ran the heap out in the third's, Speed Highway's 2.6 MB held */
     if (r.deferred.empty()) {
+        if (r.blends.empty()) {
+            drop_doomed(r);
+        }
         return;
     }
     std::vector<Held::Deferred> &list = r.deferred;
@@ -1394,25 +1603,50 @@ void flush_deferred(Held &r)
     std::vector<uint32_t> &order = r.deferred_order;
 
     r.deferred_most = std::max(r.deferred_most, static_cast<uint32_t>(list.size()));
-    /* the records' indices sorted, not the records, each a draw's state */
+    /* the records' indices sorted, not the records, each a draw's state:
+     * by its palette, its texture, its state's key and its place, which
+     * sorts a draw's offset pass right after its first (order and second
+     * go as the index does). each record's five as one 64-bit key, where
+     * they fit, which the sort compares as one number */
     order.resize(list.size());
-    for (uint32_t i = 0; i < order.size(); i++) {
-        order[i] = i;
-    }
-    std::sort(order.begin(), order.end(), [&list](uint32_t ia, uint32_t ib) {
-        const Held::Deferred &a = list[ia], &b = list[ib];
+    static std::vector<uint64_t> packed;
+    bool fits = list.size() < (1U << 18);
 
-        if (a.palette != b.palette) {
-            return a.palette < b.palette;
+    packed.resize(list.size());
+    for (uint32_t i = 0; fits && i < list.size(); i++) {
+        const Held::Deferred &a = list[i];
+        uint32_t palette = a.palette == NO_PALETTE ? 31U : a.palette;
+        uintptr_t by = reinterpret_cast<uintptr_t>(a.by);
+
+        fits = palette < 31U || a.palette == NO_PALETTE;
+        fits = fits && by < (static_cast<uintptr_t>(1) << 27) && a.key < (1U << 14);
+        packed[i] = static_cast<uint64_t>(palette) << 59 | static_cast<uint64_t>(by) << 32 |
+                    static_cast<uint64_t>(a.key) << 18 | i;
+    }
+    if (fits) {
+        std::sort(packed.begin(), packed.end());
+        for (uint32_t i = 0; i < list.size(); i++) {
+            order[i] = static_cast<uint32_t>(packed[i] & ((1U << 18) - 1));
         }
-        if (a.by != b.by) {
-            return reinterpret_cast<uintptr_t>(a.by) < reinterpret_cast<uintptr_t>(b.by);
+    } else {
+        for (uint32_t i = 0; i < order.size(); i++) {
+            order[i] = i;
         }
-        if (a.key != b.key) {
-            return a.key < b.key;
-        }
-        return a.order != b.order ? a.order < b.order : a.second < b.second;
-    });
+        std::sort(order.begin(), order.end(), [&list](uint32_t ia, uint32_t ib) {
+            const Held::Deferred &a = list[ia], &b = list[ib];
+
+            if (a.palette != b.palette) {
+                return a.palette < b.palette;
+            }
+            if (a.by != b.by) {
+                return reinterpret_cast<uintptr_t>(a.by) < reinterpret_cast<uintptr_t>(b.by);
+            }
+            if (a.key != b.key) {
+                return a.key < b.key;
+            }
+            return a.order != b.order ? a.order < b.order : a.second < b.second;
+        });
+    }
     const uint32_t *staged = r.parked.words;
     uint32_t sent_palette = NO_PALETTE;
 
@@ -1424,20 +1658,25 @@ void flush_deferred(Held &r)
             sent_palette = rec.palette;
         }
         apply(r, rec.d);
-        if (rec.ext != nullptr) {
-            send_chunk(r, staged + rec.first, rec.ext_at - rec.first);
-            send_chunk(r, static_cast<const uint32_t *>(rec.ext), rec.ext_qwords * 4);
-            send_chunk(r, staged + rec.ext_at, rec.end - rec.ext_at);
-        } else {
-            send_chunk(r, staged + rec.first, rec.end - rec.first);
+        uint32_t from = rec.first;
+
+        for (uint32_t e = rec.ext_first; e < rec.ext_first + rec.ext_count; e++) {
+            const Held::Ext &x = r.exts[e];
+
+            send_chunk(r, staged + from, x.at - from);
+            send_chunk(r, static_cast<const uint32_t *>(x.corners), x.qwords * 4);
+            from = x.at;
         }
+        send_chunk(r, staged + from, rec.end - from);
         r.vu_since = rec.vu_end;
     }
     list.clear();
-    for (Texture *t : r.doomed) {
-        drop_now(r, t);
+    r.exts.clear();
+    /* the picture's blends, drawn after these, may hold a doomed texture
+     * yet: draw_blends drops them once it has drawn */
+    if (r.blends.empty()) {
+        drop_doomed(r);
     }
-    r.doomed.clear();
 }
 
 /* the picture's palette of index to VU1's memory, once VU1's batches before
@@ -1489,6 +1728,23 @@ void inside(const Screen &s, const Corner &c, float out[5])
     float wide = REACH * (WIDTH / 2) * c.z, high = REACH * (HEIGHT / 2) * c.z;
 
     out[0] = c.z - NEAR_Z;
+    out[1] = wide - x;
+    out[2] = wide + x;
+    out[3] = high - y;
+    out[4] = high + y;
+}
+
+/* how far inside each side a corner in the picture's pixels lies: the near
+ * plane's always, and REACH half-frames to each side of the picture's
+ * middle, as a view point's. the scene's lines reach their pixels by a
+ * view point's projection, so an end just past the near plane lies far
+ * out, where the GS's coordinates wrap */
+void inside_pixels(const Corner &c, float out[5])
+{
+    float x = c.x - WIDTH / 2, y = c.y - HEIGHT / 2;
+    float wide = REACH * (WIDTH / 2), high = REACH * (HEIGHT / 2);
+
+    out[0] = 1.0F;
     out[1] = wide - x;
     out[2] = wide + x;
     out[3] = high - y;
@@ -1696,12 +1952,16 @@ bool same_place(const Corner &a, const Corner &b)
 }
 
 /* the sides a corner lies outside, a bit each */
-uint32_t outside(const Screen &s, const Corner &c)
+uint32_t outside(const Screen &s, const Corner &c, bool screen = false)
 {
     float in[5];
     uint32_t mask = 0;
 
-    inside(s, c, in);
+    if (screen) {
+        inside_pixels(c, in);
+    } else {
+        inside(s, c, in);
+    }
     for (int side = 0; side < 5; side++) {
         mask |= (in[side] < 0 ? 1U : 0U) << side;
     }
@@ -1728,7 +1988,7 @@ void send_draw(Held &r, const Draw &d, const Screen &s, const Corner *corners, u
     masks.resize(count);
     kept.clear();
     for (uint32_t i = 0; i < count; i++) {
-        masks[i] = screen ? 0 : outside(s, corners[i]);
+        masks[i] = outside(s, corners[i], screen);
         /* a corner behind the eye isn't projected: its triangles are cut */
         if ((masks[i] & 1) == 0) {
             make_sent(r, d, s, corners[i], screen, pool[i]);
@@ -1766,8 +2026,13 @@ void send_draw(Held &r, const Draw &d, const Screen &s, const Corner *corners, u
                     const Corner &p = now[j], &q = now[(j + 1) % n];
                     float ip[5], iq[5];
 
-                    inside(s, p, ip);
-                    inside(s, q, iq);
+                    if (screen) {
+                        inside_pixels(p, ip);
+                        inside_pixels(q, iq);
+                    } else {
+                        inside(s, p, ip);
+                        inside(s, q, iq);
+                    }
                     if (ip[side] >= 0 && m < 9) {
                         next[m++] = p;
                     }
@@ -1849,7 +2114,29 @@ void send_triangles(Held &r, const Draw &d, const Screen &s, const Corner *tri, 
  * as a packet */
 void send_vu(Held &r, const Draw &d, const Placed &placed, const psp_corner *corners, uint32_t count, bool reversed,
              int pass = 0);
-void vu_batch_ref(Held &r, const Draw &d, const ps2_vu_shade *shade, const float *corners, uint32_t count);
+void vu_batch_ref(Held &r, const Draw &d, const ps2_vu_shade *shade, const float *corners, uint32_t count,
+                  bool offset_pass = false);
+
+/* whether a model's batch that blends draws its solid pixels' depth. the
+ * PowerVR sorts what blends by the pixel, so a model's solid pixels hide
+ * what lies behind them on the model itself, whatever its triangles'
+ * order, where the picture's sort takes a batch at one depth and a blend
+ * writes no depth: character select's shoes, whose soles came over the
+ * legs. where the batch's pixels are each clear or solid, its texture's
+ * texels so and its alpha the material's whole one (models.h's shade), a
+ * blend by the source's alpha draws a solid pixel (alpha 0x80) as an opaque
+ * draw does, its depth written, and the rest, clear, by the color alone.
+ * a filtered pixel at a texture's edge lies between, and draws as the
+ * blend's others; one too faint to show (draw_state's FAINT) draws too,
+ * where it was dropped. a batch with alpha between keeps the blend's
+ * draw: a first pass of its solid pixels for every such blend took a
+ * millisecond of most places */
+bool solid_once(const Draw &d, const ps2_vu_shade &shade)
+{
+    return d.blend && d.depth_write && d.src == SA_BLEND_SRC_ALPHA && d.dst == SA_BLEND_INV_SRC_ALPHA && !d.cut &&
+           (d.texture == nullptr || d.texture->whole) && !highlights(d) && shade.scale[3] == 0.0F &&
+           shade.add[3] >= 255.0F;
+}
 
 void draw_blends(Held &r)
 {
@@ -1863,27 +2150,58 @@ void draw_blends(Held &r)
     flush_deferred(r);
     r.opaque_sends += r.sends - r.picture_sends;
     if (n == 0) {
+        drop_doomed(r);
         return;
     }
     r.most_blends = std::max<uint32_t>(r.most_blends, n);
     r.blend_triangles += n;
-    /* a counting sort by key, the farthest first: each key's count, then
-     * the place each key starts at, the largest keys from 0, then the
-     * triangles in their keys' places, each key's in the order they came */
-    memset(counts, 0, sizeof counts);
-    for (const Blend &bl : b) {
-        counts[bl.key]++;
-    }
-    for (uint32_t k = DEPTH_KEYS, at = 0; k-- > 0;) {
-        uint32_t here = counts[k];
-
-        counts[k] = at;
-        at += here;
-    }
+    /* by key, the farthest first, each key's in the order they came. a
+     * picture's few hundred sort as words of the key's distance from the
+     * largest over the index, which order the same, where a counting sort
+     * cleared and ran over all DEPTH_KEYS keys each picture; past a few
+     * thousand, the counting sort: each key's count, then the place each
+     * key starts at, the largest keys from 0, then the triangles in their
+     * keys' places */
     order.resize(n);
-    for (uint32_t i = 0; i < n; i++) {
-        order[counts[b[i].key]++] = i;
+    if (n <= DEPTH_KEYS / 4) {
+        static std::vector<uint64_t> words;
+
+        words.resize(n);
+        for (uint32_t i = 0; i < n; i++) {
+            words[i] = static_cast<uint64_t>(DEPTH_KEYS - 1 - b[i].key) << 32 | i;
+        }
+        std::sort(words.begin(), words.end());
+        for (uint32_t i = 0; i < n; i++) {
+            order[i] = static_cast<uint32_t>(words[i]);
+        }
+    } else {
+        memset(counts, 0, sizeof counts);
+        for (const Blend &bl : b) {
+            counts[bl.key]++;
+        }
+        for (uint32_t k = DEPTH_KEYS, at = 0; k-- > 0;) {
+            uint32_t here = counts[k];
+
+            counts[k] = at;
+            at += here;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            order[counts[b[i].key]++] = i;
+        }
     }
+    /* the place a run of cached batches draws under, which stays from one
+     * batch to the next of the same: was is the picture's, put back before
+     * any other draw and at the end */
+    Placed was = r.place;
+    uint32_t placed = UINT32_MAX;
+    auto put_back = [&]() {
+        if (placed != UINT32_MAX) {
+            r.place = was;
+            r.place_serial++;
+            placed = UINT32_MAX;
+        }
+    };
+
     for (uint32_t i = 0; i < n;) {
         const Blend &at = b[order[i]];
         const Draw &d = at.d;
@@ -1892,17 +2210,67 @@ void draw_blends(Held &r)
         /* a cached batch of a model's, by VU1's model program, under its
          * own place and palette */
         if (at.corners != nullptr) {
-            Placed was = r.place;
-
             if (at.palette != NO_PALETTE && r.vu_palette != r.palette_keys[at.palette]) {
                 send_palette(r, at.palette);
             }
-            r.place = r.places[at.place];
-            vu_batch_ref(r, d, &at.shade, at.corners, at.count);
-            r.place = was;
+            if (placed != at.place) {
+                if (placed == UINT32_MAX) {
+                    was = r.place;
+                }
+                r.place = r.places[at.place];
+                r.place_serial++;
+                placed = at.place;
+            }
+            if (solid_once(d, at.shade)) {
+                Draw solid = d;
+
+                solid.solid = true;
+                vu_batch_ref(r, solid, &at.shade, at.corners, at.count);
+            } else {
+                vu_batch_ref(r, d, &at.shade, at.corners, at.count);
+            }
+            if (at.lit) {
+                /* its offset added over it untextured, as a kept strip's
+                 * second pass adds it: each corner's palette entry's
+                 * offset for its color (model.vsm), and the GS's fog,
+                 * toward black, fading it by the corner's fog */
+                Draw add = d;
+                ps2_vu_shade lit = at.shade;
+                bool fogged = d.fog != SA_FOG_NONE;
+
+                add.texture = nullptr;
+                add.blend = true;
+                add.src = SA_BLEND_SRC_ALPHA;
+                add.dst = SA_BLEND_ONE;
+                add.depth = SA_DEPTH_GEQUAL;
+                add.depth_write = false;
+                add.cut = false;
+                add.mip = false;
+                for (int k = 0; k < 3; k++) {
+                    lit.scale[k] = 1.0F;
+                    lit.add[k] = 0.0F;
+                }
+                lit.scale[3] = 0.0F;
+                lit.add[3] = 255.0F;
+                if (fogged) {
+                    uint64_t black = 0, name = GS_FOGCOL_REG;
+
+                    send_registers(r, &black, &name, 1);
+                }
+                vu_batch_ref(r, add, &lit, at.corners, at.count, true);
+                if (fogged) {
+                    uint32_t c = r.fog.color;
+                    uint64_t color = static_cast<uint64_t>(c >> 16 & 0xff) | (c >> 8 & 0xff) << 8 | (c & 0xff) << 16,
+                             name = GS_FOGCOL_REG;
+
+                    send_registers(r, &color, &name, 1);
+                }
+                r.blend_lit++;
+            }
             i++;
             continue;
         }
+        put_back();
         /* a kept strip, by VU1 whole, under its own place, and its
          * offset added over it untextured, at its own depth, as
          * send_packet's second pass adds it */
@@ -1942,8 +2310,10 @@ void draw_blends(Held &r)
         }
         i = j;
     }
+    put_back();
     b.clear();
     r.blend_corners.clear();
+    drop_doomed(r);
 }
 
 /* a full-screen rectangle of color at depth z, under a depth test */
@@ -1956,6 +2326,7 @@ void fill(Held &r, uint32_t argb, uint32_t z, uint64_t ztst, bool zwrite)
     send_registers(r, values, names, 2);
     r.test = values[0];
     r.zbuf = values[1];
+    r.applied_ok = false;
     u64 *p = gif(r, 4);
 
     p[0] = GIF_TAG(1, 1, 1, GS_SETREG_PRIM(GS_PRIM_PRIM_SPRITE, 0, 0, 0, 0, 0, 0, 0, 0), GSKIT_GIF_FLG_PACKED,
@@ -2009,6 +2380,8 @@ int flip_at_blank(int)
     if (flip_pending >= 0 && flip_gs != nullptr && (*GS_CSR & 2) != 0) {
         show_buffer(flip_gs, static_cast<uint32_t>(flip_pending));
         flip_pending = -1;
+        sent_to_flip_cycles += cycles() - last_sent_cycles;
+        flips_timed++;
     }
     /* no ExitHandler, as engine/ps2/profile.c's sample says */
     return 0;
@@ -2034,6 +2407,10 @@ void open_vu(Held &r)
         if (program.at != 0 && dwords > VU_MODEL_AT) {
             fprintf(stderr, "sa1: VU1's strip program passes the model program's place\n");
         }
+        if (program.at + dwords > 2048) {
+            fprintf(stderr, "sa1: VU1's model program passes its code's memory, %u doublewords\n",
+                    static_cast<unsigned>(program.at + dwords));
+        }
         for (uint32_t done = 0; done < dwords;) {
             uint32_t n = std::min<uint32_t>(dwords - done, 256);
 
@@ -2050,6 +2427,24 @@ void open_vu(Held &r)
     w[at++] = vif_code(VIF_BASE, 0, VU_BASE);
     w[at++] = vif_code(VIF_OFFSET, 0, VU_OFFSET);
     w[at++] = vif_code(VIF_STCYCL, 0, 1 | 1 << 8);
+    /* the fog table and the palette, before any picture sends its own: an
+     * unfogged model's corners read the table all the same (model.vsm),
+     * and a fog past 255 there would reach XYZF2's ADC bit */
+    while (at % 4 != 3) {
+        w[at++] = 0;
+    }
+    w[at++] = vif_code(UNPACK_V4_32, VU_FOG, 0);
+    for (uint32_t i = 0; i < VU_FOG * 4; i++) {
+        float none = 255.0F;
+
+        memcpy(w + at++, &none, sizeof none);
+    }
+    w[at++] = 0;
+    w[at++] = 0;
+    w[at++] = 0;
+    w[at++] = vif_code(UNPACK_V4_32, VU_PALETTE_ENTRIES & 0xff, VU_PALETTE);
+    memset(w + at, 0, VU_PALETTE_ENTRIES * 16);
+    at += VU_PALETTE_ENTRIES * 4;
     while (at % 4 != 0) {
         w[at++] = 0;
     }
@@ -2126,7 +2521,7 @@ void open_screen(Held &r)
     }
     fprintf(stderr,
             "sa1: the GS's screen is %dx%d, %s, two buffers at 32 bits at %u and %u, the depth at 24 at %u; "
-            "%u bytes of its memory free for textures; the display's DH %u, MAGV %u, DY %u\n",
+            "%u bytes of its memory free for textures; the display's DH %u, MAGV %u, DY %u, DW %u, MAGH %u, DX %u\n",
             SCREEN_W, screen_height(),
             ps2_interlaced ? (ps2_fields      ? "480i, a field's lines shown in both"
                               : ps2_deflicker ? "480i, its flicker filtered"
@@ -2134,7 +2529,8 @@ void open_screen(Held &r)
                            : "480p",
             static_cast<unsigned>(gs->ScreenBuffer[0]), static_cast<unsigned>(gs->ScreenBuffer[1]),
             static_cast<unsigned>(gs->ZBuffer), 4U * 1024 * 1024 - gs->CurrentPointer, static_cast<unsigned>(gs->DH),
-            static_cast<unsigned>(gs->MagV), static_cast<unsigned>(gs->StartY));
+            static_cast<unsigned>(gs->MagV), static_cast<unsigned>(gs->StartY), static_cast<unsigned>(gs->DW),
+            static_cast<unsigned>(gs->MagH), static_cast<unsigned>(gs->StartX));
 }
 
 /* the PowerVR's register at address, as Ninja's setters wrote it */
@@ -2203,15 +2599,17 @@ void take_back(Held &r)
     }
     /* its deferred draws go unsent, and the textures they held go */
     r.deferred.clear();
+    r.exts.clear();
     r.defer = false;
-    for (Texture *t : r.doomed) {
-        drop_now(r, t);
-    }
-    r.doomed.clear();
+    /* its blends go unsent too */
+    r.blends.clear();
+    r.blend_corners.clear();
+    drop_doomed(r);
     r.at = 0;
     r.tag = -1;
     r.direct = -1;
     r.model_open = false;
+    r.set_open = false;
     r.vu_palette = UINT32_MAX;
     for (Texture *t : r.uploads) {
         unplace(r, t);
@@ -2270,6 +2668,7 @@ void open_picture(Held &r)
      * for each stream before the next) */
     r.defer = ps2_sort != 0;
     r.deferred.clear();
+    r.exts.clear();
     r.parked = {r.staging[r.pictures & 1], 0, STAGING_QWORDS * 4, -1, -1, true, false};
     r.palette_keys.clear();
     r.palette_now = NO_PALETTE;
@@ -2347,12 +2746,29 @@ Texture *mirrored(Held &r, Texture *t, int flip)
     made->tw = static_cast<uint8_t>(side_log2(w2));
     made->th = static_cast<uint8_t>(side_log2(h2));
     made->cuts = t->cuts;
+    made->whole = t->whole;
     size_texture(made);
     FlushCache(0);
     r.texture_bytes += w2 * h2 * bits / 8;
     r.mirrors++;
     t->mirrored[flip - 1] = made;
     return made;
+}
+
+/* log2 of x, above 0, within 0.005: its exponent, and a quadratic over its
+ * mantissa's [1, 2). the EE's log2f takes a library call each draw, and
+ * TEX1's K, in 16ths of a level, needs no more */
+float log2_near(float x)
+{
+    uint32_t bits;
+    float m;
+
+    memcpy(&bits, &x, sizeof bits);
+    float e = static_cast<float>(static_cast<int>(bits >> 23 & 0xff) - 127);
+
+    bits = (bits & 0x7fffffU) | 0x3f800000U;
+    memcpy(&m, &bits, sizeof m);
+    return e + (-0.34484843F * m + 2.02466578F) * m - 0.67487759F;
 }
 
 Draw draw_of(Held &r, const psp_state &s)
@@ -2379,11 +2795,27 @@ Draw draw_of(Held &r, const psp_state &s)
      * the density's texels to a unit of view space over the focal length's
      * pixels. the GS's level adds log2 of the depth */
     if (d.texture != nullptr && d.texture->levels > 1 && s.density > 0.0F && r.place.screen[0] > 0.0F) {
-        float texels = s.density * sqrtf(static_cast<float>(d.texture->width) * d.texture->height) / 255.0F;
-        float k = log2f(texels / r.place.screen[0]) * 16.0F;
+        /* the last K made, by its texture's sides, density and focal
+         * length: a model's draws ask the same again and again */
+        static float made_density, made_focal;
+        static uint32_t made_width, made_height;
+        static int16_t made_k;
 
+        if (s.density != made_density || r.place.screen[0] != made_focal || d.texture->width != made_width ||
+            d.texture->height != made_height) {
+            float texels = s.density * sqrtf(static_cast<float>(d.texture->width) * d.texture->height) / 255.0F;
+            float k = log2_near(texels / r.place.screen[0]) * 16.0F;
+
+            made_density = s.density;
+            made_focal = r.place.screen[0];
+            made_width = d.texture->width;
+            made_height = d.texture->height;
+            made_k = static_cast<int16_t>(k < -2048.0F ? -2048
+                                          : k > 2047.0F ? 2047
+                                                        : static_cast<int>(k >= 0.0F ? k + 0.5F : k - 0.5F));
+        }
         d.mip = true;
-        d.k = static_cast<int16_t>(k < -2048.0F ? -2048 : k > 2047.0F ? 2047 : lroundf(k));
+        d.k = made_k;
     }
     return d;
 }
@@ -2521,7 +2953,7 @@ Box box_of(const Placed &placed, const Screen &s, const psp_corner *corners, uin
 
 /* the picture's fog table to VU1, once its batches before are done: for
  * each step of the square root of 1/z times the density, the GS's fog at
- * the step's middle */
+ * the step's middle, in x for strip.vsm and in w for model.vsm */
 void send_vu_fog(Held &r)
 {
     room(r, 8 + VU_FOG * 4);
@@ -2538,8 +2970,8 @@ void send_vu_fog(Held &r)
         float alpha = fog_alpha(r.fog, r.fog.density != 0.0F ? root * root / r.fog.density : 0.0F);
 
         alpha = alpha < 0.0F ? 0.0F : alpha > 1.0F ? 1.0F : alpha;
-        f[4 * i] = 255.0F - alpha * 255.0F;
-        f[4 * i + 1] = f[4 * i + 2] = f[4 * i + 3] = 0.0F;
+        f[4 * i] = f[4 * i + 3] = 255.0F - alpha * 255.0F;
+        f[4 * i + 1] = f[4 * i + 2] = 0.0F;
     }
     r.at += VU_FOG * 4;
     r.vu_fog = true;
@@ -2859,6 +3291,39 @@ uint32_t add_texels(Held &r, const ps2::TexelsHead &head, void *texels)
     return keep_texture(r, made);
 }
 
+/* texels of 32 bits in rows of width, stored in the GS's memory at their
+ * own sides, not the power-of-two sides tw and th the GS addresses them by:
+ * a movie's picture of 320 by 240 takes 320 KB of it so, where 512 by 256
+ * took more than the 496 KB the screen leaves. width is a whole number of
+ * the GS's buffer widths, 64 texels */
+uint32_t add_texels_exact(Held &r, uint32_t width, uint32_t height, uint32_t tw, uint32_t th, void *texels,
+                          bool ipu_blocks)
+{
+    if (!r.opened || texels == nullptr || width % 64 != 0) {
+        return 0;
+    }
+    Texture *made = new Texture;
+
+    made->gs.Width = width;
+    made->gs.Height = height;
+    made->gs.PSM = GS_PSM_CT32;
+    made->gs.TBW = width / 64;
+    made->gs.Mem = static_cast<u32 *>(texels);
+    made->gs.Filter = GS_FILTER_LINEAR;
+    made->width = width;
+    made->height = height;
+    made->su = static_cast<float>(width) / static_cast<float>(1U << tw);
+    made->sv = static_cast<float>(height) / static_cast<float>(1U << th);
+    made->tw = tw;
+    made->th = th;
+    made->cuts = false;
+    made->ipu_blocks = ipu_blocks;
+    size_texture(made);
+    FlushCache(0);
+    r.texture_bytes += width * height * 4;
+    return keep_texture(r, made);
+}
+
 /* a picture of a TIM2's whose texels and CLUT stay in its lender's memory
  * (textures.cpp): the texture gives the lender back at its drop */
 uint32_t add_picture(Held &r, const ps2::Lent &lent)
@@ -2904,8 +3369,51 @@ uint32_t add_picture(Held &r, const ps2::Lent &lent)
 }
 
 /* a texture made, by its number, 1 and up */
+/* whether t's texels are each clear or solid, by the GS's alpha (0x80
+ * solid): a 16-bit texture's are, and a 32-bit one's or a CLUT's are where
+ * no alpha lies between, at every level */
+bool alphas_whole(const Texture *t)
+{
+    if (t->clut != nullptr) {
+        const uint32_t *c = static_cast<const uint32_t *>(t->clut);
+
+        for (uint32_t i = 0; i < t->clut_colors; i++) {
+            uint32_t a = c[i] >> 24;
+
+            if (a != 0 && a < 0x80) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (t->gs.PSM == GS_PSM_CT16 || t->gs.PSM == GS_PSM_CT16S) {
+        return true;
+    }
+    if (t->gs.PSM != GS_PSM_CT32) {
+        return false;
+    }
+    for (uint32_t l = 0; l < t->levels; l++) {
+        const uint32_t *texel = static_cast<const uint32_t *>(t->level[l].mem);
+        uint32_t n = t->level[l].w * t->level[l].h;
+
+        if (texel == nullptr) {
+            return false;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t a = texel[i] >> 24;
+
+            if (a != 0 && a < 0x80) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 uint32_t keep_texture(Held &r, Texture *made)
 {
+    /* a movie's picture draws opaque, and its every texel would be read */
+    made->whole = made->ipu_blocks || alphas_whole(made);
     for (size_t i = 0; i < r.textures.size(); i++) {
         if (r.textures[i] == nullptr) {
             r.textures[i] = made;
@@ -2947,8 +3455,12 @@ void drop_now(Held &r, Texture *t)
     bool sending = unsent != r.uploads.end() || (*D1_CHCR & CHCR_STR) != 0;
 
     unplace(r, t);
-    if (unsent != r.uploads.end()) {
-        r.uploads.erase(unsent);
+    /* a texture put out and sent again in one stream lies in it twice */
+    r.uploads.erase(std::remove(r.uploads.begin(), r.uploads.end(), t), r.uploads.end());
+    /* a texture made after may take its address: the bound one would be
+     * taken for it, and not placed */
+    if (r.bound == t) {
+        r.bound = nullptr;
     }
     r.texture_bytes -= t->gs.Width * t->gs.Height * texel_bits(t->gs.PSM) / 8;
     if (t->lender != nullptr) {
@@ -2957,6 +3469,8 @@ void drop_now(Held &r, Texture *t)
         } else {
             ps2_texture_returned(t->lender);
         }
+    } else if (t->ipu_blocks) {
+        /* the decoder's (engine/ps2/mpeg.c) */
     } else if (sending) {
         r.dying.push_back(t->gs.Mem);
     } else {
@@ -2966,10 +3480,15 @@ void drop_now(Held &r, Texture *t)
 }
 
 /* a texture the game dropped goes now, or, while the picture's deferred
- * draws may hold it, once they're sent (flush_deferred) */
+ * draws or its blends may hold it, once they're sent (flush_deferred,
+ * draw_blends). a blend's draw holds its texture till the picture's end:
+ * dropped at once, or at the opaque draws' flush, which comes first, a
+ * blend bound it freed, and placed it among the resident, whose next put
+ * out wrote -1 over what the heap gave its room to: a model batch's VIF
+ * code, where VIF1 stopped, in Sky Deck */
 void drop_texture(Held &r, Texture *t)
 {
-    if (!r.deferred.empty() || r.recording) {
+    if (!r.deferred.empty() || r.recording || !r.blends.empty()) {
         r.doomed.push_back(t);
         return;
     }
@@ -3076,7 +3595,11 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
         d.blend = st.blend != 0;
         d.src = st.src;
         d.dst = st.dst;
-        d.depth = st.depth;
+        /* the background plane lies at the far depth Ninja gives it: drawn
+         * here, after the picture's models, it takes only the pixels none
+         * of them drew, by the depth's test, where its order put it under
+         * them on the PC. drawn whole, it hid Ice Cap's first act */
+        d.depth = (st.flags & BATCH_BACK) != 0 ? SA_DEPTH_GEQUAL : st.depth;
         d.depth_write = st.depth_write != 0 && !(sorted && st.blend != 0);
         d.cull = st.cull != 0 && !screen ? 1 : 0;
         d.offset = (st.flags & BATCH_OFFSET) != 0;
@@ -3089,10 +3612,17 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
         float su = d.texture != nullptr ? d.texture->su : 0.0F;
         float sv = d.texture != nullptr ? d.texture->sv : 0.0F;
 
-        in.clear();
-        for (uint32_t i = batch.first; i < batch.first + batch.count && i < vertices.size(); i++) {
+        /* the corners into their room in place, where each went by a copy
+         * of its own; a corner of the last's words takes the last's color,
+         * as a sprite's four share theirs */
+        uint32_t end = batch.first + batch.count;
+        uint32_t made = 0;
+
+        end = end < batch.first || end > vertices.size() ? static_cast<uint32_t>(vertices.size()) : end;
+        in.resize(end > batch.first ? end - batch.first : 0);
+        for (uint32_t i = batch.first; i < end; i++) {
             const Vertex &f = vertices[i];
-            Corner c;
+            Corner &c = in[made];
             float x = f.at[0], y = f.at[1], z = f.at[2];
 
             if (screen) {
@@ -3115,11 +3645,18 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
             }
             c.u = f.uv[0] * su;
             c.v = f.uv[1] * sv;
-            color_of(f.base, f.offset, d, c);
-            in.push_back(c);
+            if (made > 0 && f.base == vertices[i - 1].base && f.offset == vertices[i - 1].offset) {
+                const Corner &last = in[made - 1];
+
+                c.r = last.r, c.g = last.g, c.b = last.b, c.a = last.a;
+                c.or_ = last.or_, c.og = last.og, c.ob = last.ob, c.fog = last.fog;
+            } else {
+                color_of(f.base, f.offset, d, c);
+            }
+            made++;
         }
         r.from = screen ? Held::FROM_SCREEN : Held::FROM_SCENE;
-        send_triangles(r, d, s, in.data(), static_cast<uint32_t>(in.size()), screen);
+        send_triangles(r, d, s, in.data(), made, screen);
         r.from = Held::FROM_SCENE;
     }
     if (!blends_drawn) {
@@ -3204,6 +3741,24 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
                 static_cast<unsigned>(ps2_models_kept / 1024), static_cast<unsigned>(ps2_models_short),
                 static_cast<unsigned>(ps2_models_emptied), static_cast<unsigned>(ps2_models_room / 1024),
                 static_cast<unsigned>(r.mirrors_short));
+        fprintf(stderr,
+                "sa1: the draws' states: %u applied, %u of them as the last's or apart in K alone; %u draws "
+                "joined the last's record; %u meshsets back in the cache from changing\n",
+                static_cast<unsigned>(r.applies / r.timed), static_cast<unsigned>(r.applies_kept / r.timed),
+                static_cast<unsigned>(r.draws_joined / r.timed), static_cast<unsigned>(ps2_models_settled));
+        r.applies = r.applies_kept = r.draws_joined = 0;
+        ps2_models_settled = 0;
+        fprintf(stderr,
+                "sa1: a picture's end waited %u us for the last one's flip and %u for VIF1; the GS's last "
+                "stream showed %u us after it went, over %u flips; VIF1 waited on VU1 %u times a picture before "
+                "registers and %u before texels\n",
+                static_cast<unsigned>(flip_wait_us / r.timed), static_cast<unsigned>(vif_wait_us / r.timed),
+                static_cast<unsigned>(flips_timed ? sent_to_flip_cycles / flips_timed / 295U : 0U),
+                static_cast<unsigned>(flips_timed), static_cast<unsigned>(r.flushes / r.timed),
+                static_cast<unsigned>(r.flushes_texels / r.timed));
+        flip_wait_us = vif_wait_us = 0;
+        r.flushes = r.flushes_texels = 0;
+        sent_to_flip_cycles = flips_timed = 0;
         ps2_models_short = ps2_models_emptied = 0;
         r.mirrors_short = 0;
         r.taken_back = 0;
@@ -3225,6 +3780,10 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear, const std::vector
     }
     /* the model cache's look at the heap's room, once a picture */
     ps2_models_heap_look();
+    for (uint32_t texture : r.freed_later) {
+        free_texture(r, texture);
+    }
+    r.freed_later.clear();
     r.picture = false;
     r.pictures++;
     return true;
@@ -3329,7 +3888,8 @@ bool Raster::read(uint32_t, void *)
 
 using pc::held;
 
-extern "C" int psp_picture_open(void)
+/* the PS2 draws 4:3 alone, so wide goes unread */
+extern "C" int psp_picture_open(int)
 {
     if (!held.opened) {
         return 0;
@@ -3345,13 +3905,20 @@ extern "C" void psp_draw_screen(float focal_x, float focal_y, float center_x, fl
     if (memcmp(p, held.place.screen, sizeof p) != 0) {
         memcpy(held.place.screen, p, sizeof p);
         held.place_kept = false;
+        held.place_serial++;
     }
 }
 
 extern "C" void psp_draw_place(const float *matrix)
 {
+    /* the place it holds already, as a run of the land's models under one
+     * matrix gives it: nothing moves, and the model's terms stand */
+    if (memcmp(matrix, held.place.matrix, sizeof held.place.matrix) == 0) {
+        return;
+    }
     memcpy(held.place.matrix, matrix, sizeof held.place.matrix);
     held.place_kept = false;
+    held.place_serial++;
 }
 
 extern "C" void psp_draw_state(const struct psp_state *state)
@@ -3471,7 +4038,7 @@ extern "C" void ps2_vu_palette(uint32_t key, const uint32_t *colors, const uint3
 {
     pc::Held &r = held;
 
-    if (!r.picture || r.model_open) {
+    if (!r.picture || r.model_open || r.set_open) {
         return;
     }
     /* while the picture defers its draws, the palette waits in its room for
@@ -3519,74 +4086,179 @@ extern "C" void ps2_vu_palette(uint32_t key, const uint32_t *colors, const uint3
     r.palettes_sent++;
 }
 
-/* a model batch's head, by UNPACK to VU1's buffer, under d, with room for
- * corner_words of corners after it in the stream; r.model_head is where it
- * lies (model.vsm) */
-static void model_head(pc::Held &r, const pc::Draw &d, const struct ps2_vu_shade *shade, uint32_t corner_words)
-{
-    bool textured = d.texture != nullptr, fogged = d.fog != SA_FOG_NONE, high = pc::highlights(d);
+/* a model batch's head as model.vsm takes it, under d, made once for each
+ * batch of a meshset's (ps2_vu_set_open) */
+static uint32_t model_terms[pc::VU_MODEL_HEAD * 4] __attribute__((aligned(16)));
 
-    /* the fog table once a picture, to the stream, ahead of every deferred
-     * draw it serves */
-    if (fogged && !r.vu_fog) {
+/* the words of VIF1's a batch takes past its corners' at most: the head's
+ * UNPACK at a qword's end, the head, its REF's tags and the MSCAL */
+constexpr uint32_t MODEL_BATCH_WORDS = 8 + pc::VU_MODEL_HEAD * 4 + 4 + 8 + 4;
+
+/* the fog table once a picture, to the stream, ahead of every deferred
+ * draw it serves; then the draw of d begins */
+static void model_begin(pc::Held &r, const pc::Draw &d, uint32_t words_most)
+{
+    if (d.fog != SA_FOG_NONE && !r.vu_fog) {
         pc::send_vu_fog(r);
     }
-    pc::begin_draw(r, d, 16 + pc::VU_MODEL_HEAD * 4 + 4 + corner_words + 8, true);
+    pc::begin_draw(r, d, words_most, true);
+}
+
+/* a head of model_terms', by UNPACK to VU1's buffer, with room for
+ * corner_words of corners after it in the stream; r.model_head is where it
+ * lies (model.vsm) */
+static void model_put(pc::Held &r, uint32_t corner_words)
+{
     pc::room(r, 8 + pc::VU_MODEL_HEAD * 4 + 4 + corner_words + 8);
     pc::close_direct(r);
     while (r.at % 4 != 3) {
         pc::put(r, 0);
     }
     pc::put(r, pc::vif_code(pc::UNPACK_V4_32, pc::VU_MODEL_HEAD, pc::UNPACK_TOPS));
-    uint32_t *w = pc::words(r) + r.at;
-    float *h = reinterpret_cast<float *>(w);
+    /* a qword at a time, by the EE's 128-bit loads and stores: the head
+     * starts a qword here, and memcpy, not knowing it, stored halves of
+     * doublewords, for every batch. GCC moves a 128-bit type by halves */
+    {
+        static_assert(pc::VU_MODEL_HEAD % 2 == 0, "the head goes two qwords at a time");
+        uint32_t *to = pc::words(r) + r.at;
+        const uint32_t *from = model_terms;
 
-    r.model_prim = GS_SETREG_PRIM(GS_PRIM_PRIM_TRISTRIP, 1, textured ? 1 : 0, fogged ? 1 : 0, d.blend ? 1 : 0, 0, 0,
-                                  0, 0);
-    memset(w, 0, pc::VU_MODEL_HEAD * 16);
-    /* the fog's terms, as send_vu gives strip.vsm them */
-    h[0] = r.fog.density;
-    h[1] = fogged ? 1.0F : 0.0F;
-    h[2] = fogged ? 0.0F : 255.0F;
-    h[3] = 4.0F;
+        for (uint32_t i = 0; i < pc::VU_MODEL_HEAD * 4; i += 8) {
+            __asm__ volatile("lq $8, 0(%0)\n\tlq $9, 16(%0)\n\tsq $8, 0(%1)\n\tsq $9, 16(%1)"
+                             :
+                             : "r"(from + i), "r"(to + i)
+                             : "$8", "$9", "memory");
+        }
+    }
+    r.model_head = r.at;
+    r.at += pc::VU_MODEL_HEAD * 4;
+}
+
+/* model_terms' words of r's place, its screen and the fog: the same for
+ * each draw of a model, so made again only where one of them changed */
+static void model_place(pc::Held &r, float *h)
+{
+    /* the fog's: 4 times the square root of the density, which VU1 takes
+     * over the square root of each corner's depth, held to the table's
+     * steps, 4 to 63 (model.vsm) */
+    float density = r.fog.density;
+
+    h[0] = 4.0F * sqrtf(density > 0.0F ? density : 0.0F);
+    h[1] = 4.0F;
+    h[2] = 63.0F;
+    /* the matrix's rows, each's w its z: a point's w in view space is so
+     * its depth, which CLIP tests the rest against */
     memcpy(h + 8, r.place.matrix, 16 * sizeof(float));
+    h[11] = h[10];
+    h[15] = h[14];
+    h[19] = h[18];
+    h[23] = h[22];
     h[24] = r.place.screen[0];
     h[25] = r.place.screen[1] * pc::y_scale();
     h[26] = pc::DEPTH_MOST;
-    h[27] = high ? 0.0F : 1.0F;
     h[28] = r.place.screen[2] + static_cast<float>(r.gs->OffsetX) / 16.0F;
     h[29] = (r.place.screen[3] - pc::crop()) * pc::y_scale() + static_cast<float>(r.gs->OffsetY) / 16.0F;
-    /* a highlight's offset: the palette's, or each corner's own */
-    h[30] = high && !shade->corner_offsets ? 1.0F : 0.0F;
-    h[31] = high && shade->corner_offsets ? 1.0F : 0.0F;
-    /* the GS's 1 is 0x80: alpha always halved, the three where a texture
-     * modulates them */
+    /* an env map's u and v from its normal: 127.5 times it, plus 127.5 */
+    h[30] = 127.5F;
+    h[38] = 1e30F;
+    h[39] = 2048.0F;
+    /* the palette's entries, 64 to 319; the offset's scale within an
+     * entry; the first entry, plus 127.5 */
+    h[40] = 64.0F;
+    h[41] = 319.0F;
+    h[42] = 256.0F;
+    h[43] = 191.5F;
+    /* the reach's sides for VU1's CLIP, as a corner's pixels before the
+     * divide over its depth, each side's the nearer to the center; the
+     * near plane's depth, which VU1's clip cuts at, and twice it */
+    h[60] = 1.0F / (pc::REACH * 320.0F - fabsf(r.place.screen[2] - 320.0F));
+    h[61] = 1.0F / ((pc::REACH * 240.0F - fabsf(r.place.screen[3] - 240.0F)) * pc::y_scale());
+    h[62] = 1.0F;
+    h[63] = 2.0F;
+}
+
+/* model_terms of d's and shade's, under r's place, and r.model_prim */
+static void model_make(pc::Held &r, const pc::Draw &d, const struct ps2_vu_shade *shade)
+{
+    bool textured = d.texture != nullptr, fogged = d.fog != SA_FOG_NONE, high = pc::highlights(d);
+    uint32_t *w = model_terms;
+    float *h = reinterpret_cast<float *>(w);
+    /* the place's words as last made: by its serial, the picture (whose
+     * screen's offsets may move) and the fog's density */
+    static uint32_t made_serial = 0, made_picture = 0;
+    static float made_density = -1.0F;
+
+    if (r.place_serial != made_serial || r.pictures != made_picture || r.fog.density != made_density) {
+        made_serial = r.place_serial;
+        made_picture = r.pictures;
+        made_density = r.fog.density;
+        model_place(r, h);
+    }
+    r.model_prim = GS_SETREG_PRIM(GS_PRIM_PRIM_TRISTRIP, 1, textured ? 1 : 0, fogged ? 1 : 0, d.blend ? 1 : 0, 0, 0,
+                                  0, 0);
+    /* qword 1's count and packed word are model_tag's and the batch's; the
+     * tags, 16 and 17, model_tag's */
+    w[4] = w[5] = w[6] = 0;
+    /* an env map's u and v, VU1's of each corner's normal */
+    w[7] = shade->env ? 1 : 0;
+    /* the light, times 127.5, a word of each of three qwords for VU1's
+     * dot with each corner's normal */
+    h[3] = shade->light[2] * 127.5F;
+    h[27] = shade->light[0] * 127.5F;
+    h[31] = shade->light[1] * 127.5F;
+    /* the GS's 1 is 0x80: alpha halved, the three where a texture
+     * modulates them. a highlight's alpha is its offset's most, unscaled */
     float halve = textured && !d.decal ? 128.0F / 255.0F : 1.0F;
 
     h[32] = h[33] = h[34] = halve;
-    h[35] = 128.0F / 255.0F;
-    h[36] = 1e30F;
-    h[37] = textured ? d.texture->su / 255.0F : 0.0F;
-    h[38] = textured ? d.texture->sv / 255.0F : 0.0F;
-    h[39] = 2048.0F;
-    memcpy(h + 40, shade->light, 3 * sizeof(float));
-    memcpy(h + 44, shade->scale, 4 * sizeof(float));
-    memcpy(h + 48, shade->add, 4 * sizeof(float));
-    h[52] = 127.5F;
-    h[53] = 255.0F;
-    h[54] = 1.0F / 65536.0F;
-    h[55] = 1.0F / 256.0F;
-    h[56] = 65536.0F;
-    h[57] = 256.0F;
-    r.model_head = r.at;
-    r.at += pc::VU_MODEL_HEAD * 4;
+    h[35] = high ? 1.0F : 128.0F / 255.0F;
+    /* the texture's share of its stored sides, as last divided */
+    static float made_su = 0.0F, made_sv = 0.0F, su = 0.0F, sv = 0.0F;
+
+    if (!textured) {
+        h[36] = h[37] = 0.0F;
+    } else {
+        if (d.texture->su != made_su || d.texture->sv != made_sv) {
+            made_su = d.texture->su;
+            made_sv = d.texture->sv;
+            su = made_su / 255.0F;
+            sv = made_sv / 255.0F;
+        }
+        h[36] = su;
+        h[37] = sv;
+    }
+    /* the palette color's scale and what adds to it, the palette offset's
+     * scale and the corner's own offset's most's: a highlight's alpha is
+     * the offset's most, the palette's or each corner's own (batch_ref
+     * gives an offset's pass the color's three for the offset's) */
+    h[44] = shade->scale[0];
+    h[45] = shade->scale[1];
+    h[46] = shade->scale[2];
+    h[47] = high ? 0.0F : shade->scale[3];
+    h[48] = shade->add[0];
+    h[49] = shade->add[1];
+    h[50] = shade->add[2];
+    h[51] = high ? 0.0F : shade->add[3];
+    h[52] = h[53] = h[54] = 0.0F;
+    h[56] = h[57] = h[58] = 0.0F;
+    h[55] = high && !shade->corner_offsets ? 1.0F : 0.0F;
+    h[59] = high && shade->corner_offsets ? 1.0F : 0.0F;
+}
+
+/* a model batch's head, its draw begun under d, with room for corner_words
+ * of corners after it in the stream */
+static void model_head(pc::Held &r, const pc::Draw &d, const struct ps2_vu_shade *shade, uint32_t corner_words)
+{
+    model_begin(r, d, MODEL_BATCH_WORDS + 8 + corner_words);
+    model_make(r, d, shade);
+    model_put(r, corner_words);
 }
 
 extern "C" float *ps2_vu_open(const struct psp_state *state, const struct ps2_vu_shade *shade)
 {
     pc::Held &r = held;
 
-    if (!r.picture || r.model_open) {
+    if (!r.picture || r.model_open || r.set_open) {
         return nullptr;
     }
     model_head(r, pc::draw_of(r, *state), shade, PS2_VU_CORNERS * 12);
@@ -3601,24 +4273,35 @@ extern "C" float *ps2_vu_open(const struct psp_state *state, const struct ps2_vu
 static void model_tag(pc::Held &r, uint32_t count, uint32_t unpack)
 {
     uint32_t *w = pc::words(r);
-    u64 *tag = reinterpret_cast<u64 *>(w + r.model_head + (pc::VU_MODEL_HEAD - 1) * 4);
+    u64 *tag = reinterpret_cast<u64 *>(w + r.model_head + pc::VU_MODEL_TAG * 4);
 
     tag[0] = GIF_TAG(count, 1, 1, r.model_prim, GSKIT_GIF_FLG_PACKED, 3);
     tag[1] = GS_ST | GS_RGBAQ << 4 | pc::GS_XYZF2_REG << 8;
+    /* a clipped triangle's fan's (model.vsm's model_clip), its count VU1's */
+    u64 *fan = reinterpret_cast<u64 *>(w + r.model_head + pc::VU_MODEL_FAN * 4);
+
+    fan[0] = GIF_TAG(0, 0, 1, (r.model_prim & ~UINT64_C(7)) | GS_PRIM_PRIM_TRIFAN, GSKIT_GIF_FLG_PACKED, 3);
+    fan[1] = tag[1];
     w[r.model_head + 4] = count;
     if (unpack != UINT32_MAX) {
         w[unpack] = pc::vif_code(pc::UNPACK_V4_32, count * 3, pc::UNPACK_TOPS | pc::VU_MODEL_HEAD);
     }
 }
 
-/* VU1's work of a batch done, after its corners */
-static void model_end(pc::Held &r, uint32_t count)
+/* VU1's work of a batch, after its corners */
+static void model_call(pc::Held &r, uint32_t count)
 {
     pc::put(r, pc::vif_code(pc::VIF_MSCAL, 0, pc::VU_MODEL_AT));
     r.vu_since = true;
     r.triangles += count - 2;
     r.vu_triangles += count - 2;
     r.vu_batches++;
+}
+
+/* VU1's work of a batch, and its draw's end */
+static void model_end(pc::Held &r, uint32_t count)
+{
+    model_call(r, count);
     pc::end_draw(r);
 }
 
@@ -3707,49 +4390,105 @@ namespace {
 /* a model batch from the caller's memory, by REF, under d: its corners
  * packed (ps2_vu_pack), with their own UNPACKs, which the head's word tells
  * VU1's program to turn back to floats */
-void vu_batch_ref(Held &r, const Draw &d, const ps2_vu_shade *shade, const float *corners, uint32_t count)
+void batch_ref(Held &r, const float *corners, uint32_t count, bool offset_pass = false)
 {
     uint32_t qwords = packed_qwords(count);
 
-    model_head(r, d, shade, 0);
+    model_put(r, 0);
     model_tag(r, count, UINT32_MAX);
-    pc::words(r)[r.model_head + 5] = 1;
+    uint32_t *head = pc::words(r) + r.model_head;
+
+    head[5] = 1;
+    /* an offset's pass: each corner's palette offset takes the color's
+     * scale, and its palette color none (model.vsm's qwords 11 and 13) */
+    if (offset_pass) {
+        for (int k = 0; k < 3; k++) {
+            head[52 + k] = head[44 + k];
+            head[44 + k] = 0;
+        }
+    }
     if (r.recording) {
         pc::Held::Deferred &rec = r.deferred.back();
 
-        rec.ext = corners;
-        rec.ext_at = r.at;
-        rec.ext_qwords = qwords;
+        if (rec.ext_count == 0) {
+            rec.ext_first = static_cast<uint32_t>(r.exts.size());
+        }
+        r.exts.push_back({corners, r.at, qwords});
+        rec.ext_count++;
     } else {
         pc::send_chunk(r, reinterpret_cast<const uint32_t *>(corners), qwords * 4);
     }
     /* past the REF, the MSCAL takes a tag of its own */
     pc::room(r, 4);
     r.batches_cached++;
-    model_end(r, count);
+    model_call(r, count);
+}
+
+void vu_batch_ref(Held &r, const Draw &d, const ps2_vu_shade *shade, const float *corners, uint32_t count,
+                  bool offset_pass)
+{
+    model_begin(r, d, MODEL_BATCH_WORDS + 8);
+    model_make(r, d, shade);
+    batch_ref(r, corners, count, offset_pass);
+    pc::end_draw(r);
 }
 } // namespace
 } // namespace pc
+
+extern "C" int ps2_vu_set_open(const struct psp_state *state, const struct ps2_vu_shade *shade, uint32_t batches)
+{
+    pc::Held &r = held;
+
+    if (!r.picture || r.model_open || r.set_open || batches == 0) {
+        return 0;
+    }
+    pc::Draw d = pc::draw_of(r, *state);
+
+    model_begin(r, d, MODEL_BATCH_WORDS * batches + 8);
+    model_make(r, d, shade);
+    r.set_open = true;
+    return 1;
+}
+
+extern "C" void ps2_vu_set_batch(const float *corners, uint32_t count)
+{
+    pc::Held &r = held;
+
+    if (!r.set_open || count < 3 || count > PS2_VU_CORNERS) {
+        return;
+    }
+    pc::batch_ref(r, corners, count);
+}
+
+extern "C" void ps2_vu_set_close(void)
+{
+    pc::Held &r = held;
+
+    if (r.set_open) {
+        r.set_open = false;
+        pc::end_draw(r);
+    }
+}
 
 extern "C" void ps2_vu_batch(const struct psp_state *state, const struct ps2_vu_shade *shade, const float *corners,
                              uint32_t count)
 {
     pc::Held &r = held;
 
-    if (!r.picture || r.model_open || count < 3 || count > PS2_VU_CORNERS) {
+    if (!r.picture || r.model_open || r.set_open || count < 3 || count > PS2_VU_CORNERS) {
         return;
     }
     pc::vu_batch_ref(r, pc::draw_of(r, *state), shade, corners, count);
 }
 
 extern "C" int ps2_vu_batch_later(float depth, const struct psp_state *state, const struct ps2_vu_shade *shade,
-                                  const float *corners, uint32_t count)
+                                  const float *corners, uint32_t count, int offset_pass)
 {
     pc::Held &r = held;
 
     /* the palette waits in the picture's room only while the picture
      * defers its draws */
-    if (!r.picture || r.model_open || !r.defer || count < 3 || count > PS2_VU_CORNERS || !pc::blend_room(r, 0)) {
+    if (!r.picture || r.model_open || r.set_open || !r.defer || count < 3 || count > PS2_VU_CORNERS || !pc::blend_room(r, 0)) {
         return 0;
     }
     pc::Blend bl;
@@ -3761,6 +4500,7 @@ extern "C" int ps2_vu_batch_later(float depth, const struct psp_state *state, co
     bl.corners = corners;
     bl.shade = *shade;
     bl.palette = r.palette_now;
+    bl.lit = offset_pass != 0;
     pc::keep_place(r);
     bl.place = static_cast<uint32_t>(r.places.size() - 1);
     r.blends.push_back(bl);
@@ -3853,6 +4593,23 @@ extern "C" float psp_draw_reach(void)
     return pc::REACH;
 }
 
+/* the bytes of the textures the GS holds in the heap, for the log */
+extern "C" uint32_t ps2_texture_bytes(void)
+{
+    return pc::held.texture_bytes;
+}
+
+/* the textures the GS holds, for the log */
+extern "C" uint32_t ps2_textures_held(void)
+{
+    uint32_t n = 0;
+
+    for (const pc::Texture *t : pc::held.textures) {
+        n += t != nullptr;
+    }
+    return n;
+}
+
 extern "C" void psp_draw_report(void)
 {
     pc::Held &r = held;
@@ -3872,11 +4629,89 @@ extern "C" void psp_texture_free(uint32_t texture)
     pc::free_texture(held, texture);
 }
 
+/* its number stays the texture's till the picture's end, where the
+ * picture's screen strips name it: a number freed at once was gone at the
+ * picture's end, and the recap's text drew nothing */
+extern "C" void psp_texture_free_later(uint32_t texture)
+{
+    held.freed_later.push_back(texture);
+}
+
+/* texels of ARGB1555 in rows, at power-of-two sides the GS takes, straight
+ * to its 16 bits: red and blue trade places, and the alpha's bit stays,
+ * the same texels pvr_decode's image and texels_of make. the story's recap
+ * draws its text in such a texture of 512 by 256, which the game makes
+ * again each picture: by the image, 66 ms each. 0 for any other */
+uint32_t texels_1555_rows(uint32_t pixel, uint32_t layout, uint32_t width, uint32_t height, const void *texels,
+                          uint32_t bytes)
+{
+    constexpr uint32_t ARGB1555 = 0, RECTANGLE = 0x09;
+
+    if (pixel != ARGB1555 || layout != RECTANGLE || width < 8 || height < 8 || width > ps2::SIDE_MOST ||
+        height > ps2::SIDE_MOST || (width & (width - 1)) != 0 || (height & (height - 1)) != 0 ||
+        bytes < width * height * 2 || !held.opened) {
+        return 0;
+    }
+    ps2::TexelsHead head;
+    uint32_t n = width * height;
+    uint16_t *out = static_cast<uint16_t *>(memalign(128, n * 2));
+    const uint16_t *in = static_cast<const uint16_t *>(texels);
+    uint32_t clear = 0;
+
+    if (out == nullptr) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t c = in[i];
+
+        clear |= ~c & 0x8000;
+        out[i] = static_cast<uint16_t>((c & 0x83e0) | (c >> 10 & 0x1f) | (c & 0x1f) << 10);
+    }
+    head.width = static_cast<uint16_t>(width);
+    head.height = static_cast<uint16_t>(height);
+    head.tw = static_cast<uint8_t>(ps2::side_log2(width));
+    head.th = static_cast<uint8_t>(ps2::side_log2(height));
+    head.psm = ps2::PSM_16;
+    head.cuts = clear != 0;
+    head.bytes = n * 2;
+    uint32_t added = pc::add_texels(held, head, out);
+
+    if (added == 0) {
+        free(out);
+    }
+    return added;
+}
+
+/* a movie's picture as the IPU decodes it (engine/ps2/mpeg.c, movie.c's
+ * TEXFMT_PS2_BLOCKS): RGBA32 in 16 by 16 blocks, a block's rows one after
+ * another and the blocks in rows of the picture's. the texture holds the
+ * decoder's own memory, which goes to the GS a block at a time
+ * (transfer_blocks), and is stored at the picture's own sides in a texture
+ * of power-of-two sides. the movie's strip draws it opaque, its alpha the
+ * strip's, so the IPU's alpha goes unread. 0 for any other */
+uint32_t texels_blocks(uint32_t pixel, uint32_t width, uint32_t height, const void *texels)
+{
+    constexpr uint32_t BLOCKS = 0x7f;
+
+    if (pixel != BLOCKS || width < 64 || height < 16 || width % 64 != 0 || height % 16 != 0 ||
+        width > ps2::SIDE_MOST || height > ps2::SIDE_MOST || !held.opened) {
+        return 0;
+    }
+    return pc::add_texels_exact(held, width, height, ps2::side_log2(width), ps2::side_log2(height),
+                                const_cast<void *>(texels), true);
+}
+
 /* texels the game made in memory, as a PVR's chunk holds them: they become
  * a chunk, which the PC's reader decodes */
 extern "C" uint32_t psp_texture_texels(uint32_t pixel, uint32_t layout, uint32_t width, uint32_t height,
                                        const void *texels, uint32_t bytes)
 {
+    if (uint32_t made = texels_blocks(pixel, width, height, texels)) {
+        return made;
+    }
+    if (uint32_t made = texels_1555_rows(pixel, layout, width, height, texels, bytes)) {
+        return made;
+    }
     std::vector<uint8_t> chunk(16 + bytes);
     pc::Image image;
     std::string why;

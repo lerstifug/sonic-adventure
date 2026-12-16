@@ -33,6 +33,7 @@ extern "C" {
 }
 
 #include "draw.h"
+#include "../native/pack.h"
 #include "pspkernel.h"
 #include "texels.h"
 #include "tim2.h"
@@ -67,6 +68,15 @@ extern "C" uint32_t ps2_heap_room(void);
 namespace {
 
 FILE *index_file, *pack_file;
+
+/* path's file from the data's pack, or loose where the pack holds none
+ * (engine/ps2/pack.c) */
+FILE *data_open(const char *path, const char *mode)
+{
+    FILE *in = ps2_pack_fopen(PACK_DATA, path);
+
+    return in != nullptr ? in : fopen(path, mode);
+}
 std::vector<ps2::IndexFile> files;
 std::vector<ps2::IndexPlace> places;
 bool opened, missing;
@@ -79,8 +89,8 @@ bool open_files()
     if (opened || missing) {
         return opened;
     }
-    index_file = fopen("textures.bin", "rb");
-    pack_file = fopen("textures.pak", "rb");
+    index_file = data_open("textures.bin", "rb");
+    pack_file = data_open("textures.pak", "rb");
     if (index_file == nullptr || pack_file == nullptr || fread(&head, sizeof head, 1, index_file) != 1 ||
         head.magic != ps2::INDEX_MAGIC || fread(&pack, sizeof pack, 1, pack_file) != 1 ||
         pack.magic != ps2::PACK_MAGIC || pack.places != head.places) {
@@ -179,10 +189,15 @@ struct Picture {
     uint32_t global_index;
     std::string name;
     uint32_t at; /* its head's byte in the file */
+    const uint8_t *bytes; /* its head, in memory */
 };
 struct Tim2 {
     std::string name;
+    /* a loose file's bytes whole, or null where each picture has its own
+     * piece of memory, as a pack's file does: a stage's file of 1 to 2 MB
+     * whole wanted a block the heap had split, with 6 MB free */
     uint8_t *bytes = nullptr;
+    std::vector<uint8_t *> pieces;
     uint32_t size = 0;
     std::vector<Picture> pictures;
     /* it stays in memory to the run's end, and its textures in a fixed
@@ -205,6 +220,9 @@ bool tm2_read, tm2_missing;
 /* whether a load of the game's is making its list's textures: the files
  * read for it stay till its end */
 int tm2_batch;
+/* a call that holds a file open in its hands, which a shed must not close
+ * under it (ps2_textures_shed) */
+int tm2_using;
 
 void read_tables()
 {
@@ -214,7 +232,7 @@ void read_tables()
         return;
     }
     tm2_read = true;
-    FILE *in = fopen("textures/files.txt", "r");
+    FILE *in = data_open("textures/files.txt", "r");
 
     if (in == nullptr) {
         fprintf(stderr, "sa1: no textures/files.txt beside the program: the textures come from the pack\n");
@@ -231,7 +249,7 @@ void read_tables()
     }
     fclose(in);
     /* resident.txt: a line for each name kept, its tier after it */
-    if ((in = fopen("textures/resident.txt", "r")) != nullptr) {
+    if ((in = data_open("textures/resident.txt", "r")) != nullptr) {
         while (fgets(line, sizeof line, in) != nullptr) {
             char name[96], tier[32];
 
@@ -301,18 +319,33 @@ uint8_t *read_without_mips(FILE *in, long size, uint32_t &kept)
         return nullptr;
     }
     uint32_t first = head.format == 1 ? ps2::TIM2_ALIGN : sizeof head, total = first;
+    /* each picture's head and its levels' sizes, read once at one call */
+    struct Heads {
+        ps2::Tim2Picture p;
+        ps2::Tim2Mips m;
+    };
+    static_assert(sizeof(Heads) == sizeof(ps2::Tim2Picture) + sizeof(ps2::Tim2Mips), "a picture's heads lie together");
+    std::vector<Heads> heads(head.pictures);
 
     /* the bytes they come to */
     for (uint32_t i = 0, at = first; i < head.pictures; i++) {
-        ps2::Tim2Picture p;
-        ps2::Tim2Mips m{};
+        Heads &h = heads[i];
+        uint32_t want = static_cast<uint32_t>(sizeof h);
 
-        if (at + sizeof p > static_cast<uint32_t>(size) || fseek(in, at, SEEK_SET) != 0 ||
-            fread(&p, sizeof p, 1, in) != 1 || p.total == 0 || (p.mipmaps > 1 && fread(&m, sizeof m, 1, in) != 1)) {
+        memset(&h, 0, sizeof h);
+        if (at + sizeof h.p > static_cast<uint32_t>(size) || fseek(in, at, SEEK_SET) != 0) {
             return nullptr;
         }
-        total += p.mipmaps > 1 ? align_128(p.head_bytes + align_128(m.sizes[0]) + p.clut_bytes) : p.total;
-        at += p.total;
+        want = at + want > static_cast<uint32_t>(size) ? static_cast<uint32_t>(size) - at : want;
+        if (fread(&h, 1, want, in) != want || h.p.total == 0 ||
+            (h.p.mipmaps > 1 && want < sizeof h)) {
+            return nullptr;
+        }
+        if (h.p.mipmaps <= 1) {
+            memset(&h.m, 0, sizeof h.m);
+        }
+        total += h.p.mipmaps > 1 ? align_128(h.p.head_bytes + align_128(h.m.sizes[0]) + h.p.clut_bytes) : h.p.total;
+        at += h.p.total;
     }
     uint8_t *bytes = static_cast<uint8_t *>(memalign(128, total));
 
@@ -322,24 +355,22 @@ uint8_t *read_without_mips(FILE *in, long size, uint32_t &kept)
     memset(bytes, 0, total);
     memcpy(bytes, &head, sizeof head);
     for (uint32_t i = 0, at = first, to = first; i < head.pictures; i++) {
-        ps2::Tim2Picture p;
-        ps2::Tim2Mips m{};
-        bool ok = fseek(in, at, SEEK_SET) == 0 && fread(&p, sizeof p, 1, in) == 1;
+        ps2::Tim2Picture p = heads[i].p;
+        ps2::Tim2Mips m = heads[i].m;
+        bool ok = true;
 
-        if (ok && p.mipmaps <= 1) {
+        if (p.mipmaps <= 1) {
             ok = fseek(in, at, SEEK_SET) == 0 && fread(bytes + to, 1, p.total, in) == p.total;
             at += p.total;
             to += p.total;
-        } else if (ok) {
-            uint32_t was = p.total, image = 0;
+        } else {
+            uint32_t was = p.total, image = align_128(m.sizes[0]);
 
-            ok = fread(&m, sizeof m, 1, in) == 1;
-            image = align_128(m.sizes[0]);
-            /* the head, then the top level, then the CLUT past it */
-            ok = ok && fseek(in, at, SEEK_SET) == 0 && fread(bytes + to, 1, p.head_bytes, in) == p.head_bytes &&
-                 fread(bytes + to + p.head_bytes, 1, m.sizes[0], in) == m.sizes[0] &&
-                 fseek(in, at + p.head_bytes + p.image_bytes, SEEK_SET) == 0 &&
-                 fread(bytes + to + p.head_bytes + image, 1, p.clut_bytes, in) == p.clut_bytes;
+            /* the head and the top level, then the CLUT past the levels */
+            ok = fseek(in, at, SEEK_SET) == 0 &&
+                 fread(bytes + to, 1, p.head_bytes + m.sizes[0], in) == p.head_bytes + m.sizes[0] &&
+                 (p.clut_bytes == 0 || (fseek(in, at + p.head_bytes + p.image_bytes, SEEK_SET) == 0 &&
+                                        fread(bytes + to + p.head_bytes + image, 1, p.clut_bytes, in) == p.clut_bytes));
             p.image_bytes = image;
             p.total = align_128(p.head_bytes + image + p.clut_bytes);
             for (uint32_t k = 1; k < 8; k++) {
@@ -359,11 +390,213 @@ uint8_t *read_without_mips(FILE *in, long size, uint32_t &kept)
     return bytes;
 }
 
+void free_tm2(Tim2 *t)
+{
+    free(t->bytes);
+    for (uint8_t *piece : t->pieces) {
+        free(piece);
+    }
+    delete t;
+}
+
 void close_tm2(Tim2 *t)
 {
     tm2_open.erase(t->name);
-    free(t->bytes);
-    delete t;
+    free_tm2(t);
+}
+
+/* a picture's place in the list, from its head at bytes, at its byte in
+ * the file: its global index and name, from its terms past its extended
+ * head. false where its head runs past its total */
+bool add_picture(Tim2 &t, const uint8_t *bytes, uint32_t at)
+{
+    ps2::Tim2Picture p;
+    ps2::Tim2Terms terms;
+
+    memcpy(&p, bytes, sizeof p);
+    uint32_t extended = ps2::extended_at(p.mipmaps);
+    uint32_t named = extended + static_cast<uint32_t>(sizeof(ps2::Tim2Extended) + sizeof terms);
+
+    if (named > p.total) {
+        return false;
+    }
+    memcpy(&terms, bytes + extended + sizeof(ps2::Tim2Extended), sizeof terms);
+    const char *name = reinterpret_cast<const char *>(bytes + named);
+
+    t.pictures.push_back({terms.global_index, std::string(name, strnlen(name, std::min<uint32_t>(64, p.total - named))),
+                          at, bytes});
+    return true;
+}
+
+/* a pack's file streamed a picture to a piece: the file's head, then each
+ * picture's head, whose total sizes its piece, then the rest of it. its
+ * piece keeps the file's 128-byte alignment of a picture, as the GS's DMA
+ * reads its texels */
+struct Pieces {
+    Tim2 *t;
+    uint32_t at = 0, first = 0, pictures = 0, done = 0;
+    uint8_t head[sizeof(ps2::Tim2Head)];
+    bool have_head = false;
+    uint8_t staged[sizeof(ps2::Tim2Picture)];
+    uint32_t staged_n = 0;
+    uint8_t *piece = nullptr;
+    uint32_t piece_total = 0, piece_n = 0, piece_at = 0;
+};
+
+int take_piece(void *with, const uint8_t *bytes, uint32_t count)
+{
+    Pieces &s = *static_cast<Pieces *>(with);
+
+    while (count > 0) {
+        uint32_t n;
+
+        if (!s.have_head) {
+            n = std::min<uint32_t>(count, sizeof s.head - s.at);
+            memcpy(s.head + s.at, bytes, n);
+            if (s.at + n == sizeof s.head) {
+                ps2::Tim2Head head;
+
+                memcpy(&head, s.head, sizeof head);
+                s.first = head.format == 1 ? ps2::TIM2_ALIGN : sizeof head;
+                s.pictures = head.pictures;
+                s.have_head = true;
+            }
+        } else if (s.at < s.first || s.done >= s.pictures) {
+            /* the head's padding, or past the last picture */
+            n = s.at < s.first ? std::min<uint32_t>(count, s.first - s.at) : count;
+        } else if (s.piece == nullptr) {
+            n = std::min<uint32_t>(count, sizeof s.staged - s.staged_n);
+            memcpy(s.staged + s.staged_n, bytes, n);
+            s.staged_n += n;
+            if (s.staged_n == sizeof s.staged) {
+                ps2::Tim2Picture p;
+
+                memcpy(&p, s.staged, sizeof p);
+                if (p.total < sizeof p) {
+                    return -1;
+                }
+                s.piece = static_cast<uint8_t *>(memalign(128, p.total));
+                if (s.piece == nullptr) {
+                    return -1;
+                }
+                memcpy(s.piece, s.staged, sizeof p);
+                s.piece_total = p.total;
+                s.piece_n = sizeof p;
+                s.piece_at = s.at + n - static_cast<uint32_t>(sizeof p);
+                s.t->pieces.push_back(s.piece);
+            }
+        } else {
+            n = std::min<uint32_t>(count, s.piece_total - s.piece_n);
+            memcpy(s.piece + s.piece_n, bytes, n);
+            s.piece_n += n;
+        }
+        if (s.piece != nullptr && s.piece_n == s.piece_total) {
+            if (!add_picture(*s.t, s.piece, s.piece_at)) {
+                return -1;
+            }
+            s.piece = nullptr;
+            s.staged_n = 0;
+            s.done++;
+        }
+        s.at += n;
+        bytes += n;
+        count -= n;
+    }
+    return 0;
+}
+
+/* where the heap is short for a file of size bytes, or the stage keeps its
+ * heap lean, the file's pictures come without their mip levels */
+bool short_for(const std::string &name, uint32_t size, uint32_t room)
+{
+    return size > 0 && (room < size + MIPS_HEAP_KEEP ||
+                        (lean_stage() && residents.find(name) == residents.end()));
+}
+
+/* the TIM2 of name from its file at path, or null */
+Tim2 *tm2_loose(const std::string &name, const std::string &path, uint32_t room)
+{
+    FILE *in = fopen(path.c_str(), "rb");
+
+    if (in == nullptr) {
+        return nullptr;
+    }
+    fseek(in, 0, SEEK_END);
+    long size = ftell(in);
+
+    fseek(in, 0, SEEK_SET);
+    Tim2 *t = new Tim2;
+    /* where the heap is short, without its mip levels */
+    bool short_heap = short_for(name, static_cast<uint32_t>(size), room);
+
+    t->name = name;
+    t->size = static_cast<uint32_t>(size);
+    /* stdio's buffer is BUFSIZ, 1 KB (files.c's fstat), and newlib reads a
+     * buffered file's fread a buffer at a time: each a call to the IOP,
+     * some 3 ms on an MMCE, which took a 2.8 MB file 11 s. unbuffered,
+     * newlib reads each fread at one call into its place: the whole file,
+     * or read_without_mips's pieces, a few to a picture, where a buffer
+     * read past each piece what the next seek dropped */
+    setvbuf(in, nullptr, _IONBF, 0);
+    /* where the heap has room for the whole file a while, as a lean stage's
+     * does, the file reads whole at one call and drops its mips in place:
+     * read_without_mips's few calls to a picture took Station Square's
+     * ADVSS01.tm2 3.6 s on an MMCE, where its 3 MB whole take 2.8 */
+    bool whole_first = short_heap && room >= static_cast<uint32_t>(size) + MIPS_HEAP_KEEP;
+
+    t->bytes = short_heap && !whole_first ? read_without_mips(in, size, t->size) : nullptr;
+    t->mipless = t->bytes != nullptr;
+    if (t->bytes == nullptr) {
+        t->size = static_cast<uint32_t>(size);
+        fseek(in, 0, SEEK_SET);
+        t->bytes = static_cast<uint8_t *>(memalign(128, static_cast<size_t>(size)));
+    }
+    if (t->bytes == nullptr || size < static_cast<long>(sizeof(ps2::Tim2Head)) ||
+        (!t->mipless && fread(t->bytes, 1, static_cast<size_t>(size), in) != static_cast<size_t>(size))) {
+        fclose(in);
+        free(t->bytes);
+        delete t;
+        return nullptr;
+    }
+    fclose(in);
+    if (whole_first && !t->mipless) {
+        uint32_t kept = ps2::compact_without_mips(t->bytes, t->size);
+
+        /* the heap's realloc to less keeps the block where it lies, at its
+         * alignment, and frees the rest */
+        if (kept != 0) {
+            void *shrunk = realloc(t->bytes, kept);
+
+            t->bytes = shrunk != nullptr ? static_cast<uint8_t *>(shrunk) : t->bytes;
+            t->size = kept;
+            t->mipless = true;
+        }
+    }
+    return t;
+}
+
+/* the TIM2 of name from the data's pack (engine/ps2/pack.c): whole, or where
+ * the heap is short its entry without mips, which the pack's tool made as
+ * compact_without_mips does. null where the read fails */
+Tim2 *tm2_packed(const std::string &name, const std::string &path, const pack_entry *full, uint32_t room)
+{
+    const pack_entry *lean = ps2_pack_find(PACK_DATA, (path + ".nomips").c_str());
+    bool short_heap = short_for(name, full->size, room);
+    const pack_entry *e = short_heap && lean != nullptr ? lean : full;
+    Tim2 *t = new Tim2;
+
+    Pieces s;
+
+    t->name = name;
+    t->size = e->size;
+    t->mipless = e == lean;
+    s.t = t;
+    if (e->size < sizeof(ps2::Tim2Head) || ps2_pack_stream(PACK_DATA, e, take_piece, &s) != 0 ||
+        s.done != s.pictures) {
+        free_tm2(t);
+        return nullptr;
+    }
+    return t;
 }
 
 /* the TIM2 of the game's file of name id file, read now where it isn't
@@ -383,56 +616,29 @@ Tim2 *open_tm2(uint32_t file)
     }
     std::string path = "textures/" + named->second + ".tm2";
     uint32_t began = sceKernelGetSystemTimeLow();
-    FILE *in = fopen(path.c_str(), "rb");
-
-    if (in == nullptr) {
-        return nullptr;
-    }
-    fseek(in, 0, SEEK_END);
-    long size = ftell(in);
-
-    fseek(in, 0, SEEK_SET);
-    Tim2 *t = new Tim2;
-    /* where the heap is short, without its mip levels */
     uint32_t room = ps2_heap_room();
-    bool short_heap = size > 0 && (room < static_cast<uint32_t>(size) + MIPS_HEAP_KEEP ||
-                                   (lean_stage() && residents.find(named->second) == residents.end()));
+    const pack_entry *full = ps2_pack_find(PACK_DATA, path.c_str());
+    Tim2 *t = full != nullptr ? tm2_packed(named->second, path, full, room) : tm2_loose(named->second, path, room);
 
-    t->name = named->second;
-    t->size = static_cast<uint32_t>(size);
-    t->bytes = short_heap ? read_without_mips(in, size, t->size) : nullptr;
-    t->mipless = t->bytes != nullptr;
-    if (t->bytes == nullptr) {
-        t->size = static_cast<uint32_t>(size);
-        fseek(in, 0, SEEK_SET);
-        t->bytes = static_cast<uint8_t *>(memalign(128, static_cast<size_t>(size)));
-    }
-    if (t->bytes == nullptr || size < static_cast<long>(sizeof(ps2::Tim2Head)) ||
-        (!t->mipless && fread(t->bytes, 1, static_cast<size_t>(size), in) != static_cast<size_t>(size))) {
-        fclose(in);
-        free(t->bytes);
-        delete t;
+    if (t == nullptr) {
         return nullptr;
     }
-    fclose(in);
-    ps2::Tim2Head head;
+    /* a loose file's pictures, in its bytes whole */
+    if (t->bytes != nullptr) {
+        ps2::Tim2Head head;
 
-    memcpy(&head, t->bytes, sizeof head);
-    uint32_t at = head.format == 1 ? ps2::TIM2_ALIGN : sizeof head;
+        memcpy(&head, t->bytes, sizeof head);
+        uint32_t at = head.format == 1 ? ps2::TIM2_ALIGN : sizeof head;
 
-    for (uint32_t i = 0; i < head.pictures && at + sizeof(ps2::Tim2Picture) <= t->size; i++) {
-        ps2::Tim2Picture p;
-        ps2::Tim2Terms terms;
+        for (uint32_t i = 0; i < head.pictures && at + sizeof(ps2::Tim2Picture) <= t->size; i++) {
+            ps2::Tim2Picture p;
 
-        memcpy(&p, t->bytes + at, sizeof p);
-        uint32_t extended = ps2::extended_at(p.mipmaps);
-
-        memcpy(&terms, t->bytes + at + extended + sizeof(ps2::Tim2Extended), sizeof terms);
-        const char *name =
-            reinterpret_cast<const char *>(t->bytes + at + extended + sizeof(ps2::Tim2Extended) + sizeof terms);
-
-        t->pictures.push_back({terms.global_index, std::string(name, strnlen(name, 64)), at});
-        at += p.total;
+            memcpy(&p, t->bytes + at, sizeof p);
+            if (p.total == 0 || at + p.total > t->size || !add_picture(*t, t->bytes + at, at)) {
+                break;
+            }
+            at += p.total;
+        }
     }
     auto tier = residents.find(t->name);
 
@@ -465,7 +671,7 @@ uint32_t make_picture(Tim2 &t, const Picture &picture)
     }
     ps2::Tim2Picture p;
     ps2::Tim2Terms terms;
-    const uint8_t *head = t.bytes + picture.at;
+    const uint8_t *head = picture.bytes;
 
     memcpy(&p, head, sizeof p);
     memcpy(&terms, head + ps2::extended_at(p.mipmaps) + sizeof(ps2::Tim2Extended), sizeof terms);
@@ -550,6 +756,41 @@ void close_spent()
 
 } // namespace
 
+/* the open files, each with its size and the textures drawn from it, for
+ * the log at a change of the game's mode (main.c) */
+extern "C" void ps2_textures_list(void)
+{
+    for (const auto &open : tm2_open) {
+        const Tim2 *t = open.second;
+
+        fprintf(stderr, "sa1:   %s.tm2, %u KB, %u textures drawn from it%s\n", t->name.c_str(),
+                static_cast<unsigned>(t->size / 1024), static_cast<unsigned>(t->lent),
+                t->fixed ? ", fixed" : t->resident ? ", resident" : "");
+    }
+}
+
+/* the files that stay (textures/resident.txt) but that no texture draws from
+ * now, closed, for a request the heap couldn't meet (heap.cpp): the next
+ * load that names one reads it again. a fixed file's textures keep their
+ * place, and a call that holds a file stays its own. the bytes freed */
+extern "C" uint32_t ps2_textures_shed(void)
+{
+    uint32_t freed = 0;
+
+    if (tm2_using != 0) {
+        return 0;
+    }
+    for (auto it = tm2_open.begin(); it != tm2_open.end();) {
+        Tim2 *t = (it++)->second;
+
+        if (t->resident && !t->fixed && t->lent == 0) {
+            freed += t->size;
+            close_tm2(t);
+        }
+    }
+    return freed;
+}
+
 namespace pc {
 /* the raster dropped one of a file's textures, and no stream reads it: the
  * file closes once none is left, unless it stays */
@@ -574,6 +815,10 @@ extern "C" uint32_t psp_texture_load(uint32_t global_index, const char *name, ui
     uint32_t made = 0;
 
     if (!ps2_textures_pak) {
+        struct Using {
+            Using() { tm2_using++; }
+            ~Using() { tm2_using--; }
+        } in_hand;
         Tim2 *t = file != 0 ? open_tm2(file) : nullptr;
         const Picture *p = t != nullptr ? find_picture(*t, global_index, named) : nullptr;
 
@@ -607,11 +852,29 @@ extern "C" uint32_t psp_texture_load(uint32_t global_index, const char *name, ui
 /* a load of the game's makes its textures between these: its files stay
  * open till the end, for the next of its textures, and close then unless
  * they stay */
+/* a movie's picture loads as a texture each picture: its texels are the
+ * decoder's, nothing waits on the GS to go, and a wait for the GS to draw
+ * the last picture took 10 ms of the console's each (engine/sa1/movie.c) */
+static int textures_quick;
+
+extern "C" void ps2_textures_quick(int on)
+{
+    textures_quick = on;
+}
+
+/* whether the load is a movie's picture's, which the trace's line of each
+ * texture made leaves out: two lines a picture to a log over the network
+ * took 10 ms of the console's each (engine/psp/sa1/walk.h) */
+extern "C" int ps2_textures_quiet(void)
+{
+    return textures_quick;
+}
+
 extern "C" void ps2_textures_begin(void)
 {
     /* what the last scene drew goes first, its files and the model cache
      * the load forgot, before this load's files come (gs.cpp) */
-    if (tm2_batch == 0) {
+    if (tm2_batch == 0 && !textures_quick) {
         ps2_raster_settle();
     }
     tm2_batch++;

@@ -131,8 +131,16 @@ void shelter_bridge_step(struct task *task)
             if (--TASK_TIMER(work) <= 0) {
                 TASK_TIMER(work) = TURN_STEPS;
                 /* NOLINTBEGIN(bugprone-integer-division) */
+#if REGION <= REGION_JAPAN
                 TURN_STEP(work) =
                     VARS(work)->reverse ? -TURN_SPEED : TURN_SPEED;
+#else
+                if (VARS(work)->reverse) {
+                    TURN_STEP(work) = -TURN_SPEED;
+                } else {
+                    TURN_STEP(work) = TURN_SPEED;
+                }
+#endif
                 /* NOLINTEND(bugprone-integer-division) */
                 work->mode = BRIDGE_TURN;
             }
@@ -178,8 +186,16 @@ void shelter_bridge_step(struct task *task)
             if (--TASK_TIMER(work) <= 0) {
                 TASK_TIMER(work) = TURN_STEPS;
                 /* NOLINTBEGIN(bugprone-integer-division) */
+#if REGION <= REGION_JAPAN
                 TURN_STEP(work) =
                     VARS(work)->reverse ? TURN_SPEED : -TURN_SPEED;
+#else
+                if (VARS(work)->reverse) {
+                    TURN_STEP(work) = TURN_SPEED;
+                } else {
+                    TURN_STEP(work) = -TURN_SPEED;
+                }
+#endif
                 /* NOLINTEND(bugprone-integer-division) */
                 work->mode = BRIDGE_TURN_HOME;
             }
@@ -212,6 +228,7 @@ void shelter_bridge_step(struct task *task)
             shelter_bridge_draw(task);
             shelter_bridge_slide(task);
             break;
+#if REGION <= REGION_JAPAN
         default:
             /* @hack redundant: a call of sound_play that never runs. it emits
              * no code, but it keeps sound_play's address in R8 for the step's
@@ -223,6 +240,7 @@ void shelter_bridge_step(struct task *task)
             if (FALSE) {
                 sound_play(SE_BRIDGE_MOTOR, SE_CLANK, 0, 0);
             }
+#endif
         }
     } else {
         switch (work->mode) {
@@ -300,7 +318,15 @@ static void shelter_bridge_draw(struct task *task)
     struct task_work *work = task->work;
     Angle ang;
 
+#ifdef NONMATCHING
+    /* the bridge draws and then turns and slides. its children keep the
+     * pass from giving it what its last step found, so step 1 draws it
+     * too, where port.h's FRAME_DRAWS says */
+    if (FRAME_DRAWS()) {
+        present_untimed(TRUE);
+#else
     if (frame_step == 0) {
+#endif
         texture_set_stage();
         njPushMatrix(NULL);
         njTranslateV(NULL, &work->pos);
@@ -308,6 +334,9 @@ static void shelter_bridge_draw(struct task *task)
         njTranslate(NULL, 0.0F, 0.0F, REACH(work));
         draw_model(&shelter_bridge_model);
         njPopMatrix(1);
+#ifdef NONMATCHING
+        present_untimed(FALSE);
+#endif
     }
 }
 
@@ -477,13 +506,23 @@ static void shelter_bridge_arm_draw(struct task *task)
     struct task_work *work = task->work;
     Angle ang;
 
+#ifdef NONMATCHING
+    /* the arm draws and then follows the bridge, which draws on step 1
+     * too. so the arm does, where port.h's FRAME_DRAWS says */
+    if (FRAME_DRAWS()) {
+        present_untimed(TRUE);
+#else
     if (frame_step == 0) {
+#endif
         texture_set_stage();
         njPushMatrix(NULL);
         njTranslateV(NULL, &work->pos);
         TURN_VIA(njRotateY, work->ang.y, ang);
         draw_model(&shelter_bridge_arm_model);
         njPopMatrix(1);
+#ifdef NONMATCHING
+        present_untimed(FALSE);
+#endif
     }
 }
 

@@ -36,6 +36,11 @@
 #define UNDER_ROW (TOP_ROW + 2)
 #define PAGE_TIMES 4
 #define PERF_LINES (PAGE_TIMES + 4)
+#define TASK_ROWS 64
+#define TASK_PROBES 8
+#define TASK_DRAWS 4
+#define TASK_STEPS 4
+#define TASKS_LINES (TASK_DRAWS + TASK_STEPS)
 /* the vsyncs the note fades in and out over, and shows for in all */
 #define NOTE_FADE 15
 #define NOTE_VSYNCS 120
@@ -61,8 +66,9 @@ static struct {
 /* the counter, the readout's top line, sums the frames of a half second.
  * counter_peak is their busy peak. counter_flips is _nj_vsync_count_ at the
  * half second's start. frame_wait, njWaitVSync and present.c's show_first add
- * 1 to it as each flips to a picture. a split frame is a frame of play that
- * shows two pictures. counter_split counts the frames that showed both */
+ * 1 to it as each sends a picture to be shown, ahead of its flip. a split
+ * frame is a frame of play that shows two pictures. counter_split counts the
+ * frames that showed both */
 static int sampling_fps;
 static Uint32 counter_start;
 static int counter_frames;
@@ -92,6 +98,24 @@ static struct {
 static char perf_lines[PERF_LINES][LINE_CHARS + 1];
 static Uint32 page_step1;
 static int page_timed;
+/* per-task profiler tables for READOUT_TASKS: open-addressed by callback
+ * address. STEP rows time each root task's step inclusively (including child
+ * steps); DRAW rows time each callback's own draw (children are accounted
+ * under their own callbacks). No timer reads or hash probes run when
+ * overlay_timing is FALSE */
+struct task_row {
+    Uint32 key;
+    Uint32 counts;
+};
+struct task_table {
+    struct task_row rows[TASK_ROWS];
+    Uint32 other;
+};
+int overlay_timing;
+static struct task_table task_draws;
+static struct task_table task_steps;
+static char tasks_lines[TASKS_LINES][LINE_CHARS + 1];
+static int tasks_count;
 /* the store that holds the split off at the frame's end, or STORES where
  * none does */
 static int page_out = STORES;
@@ -143,6 +167,8 @@ enum { PAIR_FREEZES, PAIR_OC, PAIR_IC, PAIR_ISSUED, PAIRS };
 #define CACHE_LINES (ZONES + PAIRS - 1)
 _Static_assert(CACHE_LINES <= PERF_LINES,
                "the cache page has more lines than PERF_LINES");
+_Static_assert(TASKS_LINES <= PERF_LINES,
+               "the tasks page has more lines than PERF_LINES");
 /* each zone's sums of the counters' changes, over the frames it was done */
 static struct {
     Uint32 sum[ZONES][2];
@@ -153,8 +179,9 @@ static char cache_lines[CACHE_LINES][LINE_CHARS + 1];
 /* the hitch counts since the stage or act last changed, of the frames that
  * wanted the split. switches counts the changes between both pictures and
  * one. lone counts the frames that showed one between two that showed both.
- * both holds whether each of the last two showed both, newest first.
- * fullest and full record peak store occupancy while PERF or CACHE is open */
+ * both holds whether each of the last two showed both, newest first. counted
+ * is TRUE after the first of those frames, which counts no switch. fullest
+ * and full record peak store occupancy while PERF or CACHE is open */
 static struct {
     int switches;
     int lone;
@@ -162,6 +189,7 @@ static struct {
     int stopped;
     int late;
     int both[2];
+    int counted;
     int fullest;
     Uint32 full;
 } hitch;
@@ -350,13 +378,14 @@ static void hitch_measure(enum present_shown shown, int late,
     if (shown == SHOWN_UNWANTED) {
         return;
     }
-    hitch.switches += both != hitch.both[0];
+    hitch.switches += hitch.counted && both != hitch.both[0];
     hitch.lone += both && !hitch.both[0] && hitch.both[1];
     hitch.dropped += shown == HELD_DROPPED;
     hitch.stopped += shown == HELD_STOPPED;
     hitch.late += late != 0;
     hitch.both[1] = hitch.both[0];
     hitch.both[0] = both;
+    hitch.counted = TRUE;
 }
 
 /* write time i's line on the perf page: its mean and peak over the half
@@ -478,28 +507,27 @@ static void freeze_line(char *line, const char *label, int zone)
 
 /* write the cache page's line for a cache's misses over step 0. it shows
  * the mean misses and fill cycles a frame, then a miss's fill cycles to a
- * tenth */
+ * tenth, from their sums over the frames */
 static void miss_line(char *line, const char *label)
 {
     int frames = counts.frames[ZONE_STEP0];
-    Uint32 misses;
-    Uint32 fills;
+    Uint32 misses = counts.sum[ZONE_STEP0][0];
+    Uint32 fills = counts.sum[ZONE_STEP0][1];
     Uint32 tenths;
 
     if (frames == 0) {
         string_format(line, "%s -", label);
         return;
     }
-    misses = counts.sum[ZONE_STEP0][0] / frames;
-    fills = counts.sum[ZONE_STEP0][1] / frames;
     if (misses == 0) {
-        string_format(line, "%s %u %u -", label, misses,
-                      at_most(fills, 9999999));
+        string_format(line, "%s 0 %u -", label,
+                      at_most(fills / frames, 9999999));
         return;
     }
     tenths = at_most(fills / misses * 10 + fills % misses * 10 / misses, 9999);
-    string_format(line, "%s %u %u %u.%u", label, at_most(misses, 999999),
-                  at_most(fills, 9999999), tenths / 10, tenths % 10);
+    string_format(line, "%s %u %u %u.%u", label,
+                  at_most(misses / frames, 999999),
+                  at_most(fills / frames, 9999999), tenths / 10, tenths % 10);
 }
 
 /* write the cache page's line of step 0's instructions: the mean issued a
@@ -545,13 +573,15 @@ static void cache_write(int pair)
  * counts the HELD_DROPPED, HELD_STOPPED and HELD_LATE frames, then the act's
  * object list overflows. the third shows the hitch counts and the counter's
  * render peak. the last names the store that holds the split off, and the
- * act's fullest */
+ * act's fullest. REWINDS, port.h's STORE_REWINDS, holds no split off: at
+ * 100 a task found no slot for the work its last step found, or no room
+ * for the block it names by present_read */
 static void perf_write(void)
 {
     static const char *const labels[PAGE_TIMES] = {"STEP 0", "STEP 1", "PASS",
                                                    "TA"};
-    static const char *const stores[STORES] = {"DRAWS", "SPRITES", "2D",
-                                               "MARKS", "SHAPES",  "SHADOWS"};
+    static const char *const stores[STORES] = {
+        "DRAWS", "SPRITES", "2D", "MARKS", "SHAPES", "SHADOWS", "REWINDS"};
     char fullest[16] = "-";
     Uint32 gpu = at_most(syTmrCountToMicro(counter_gpu_peak) / 100, 999);
     Uint32 overflows = kmiIntStatisticData.ol_overflows - act_start_overflows;
@@ -560,9 +590,9 @@ static void perf_write(void)
     for (i = 0; i < PAGE_TIMES; i++) {
         perf_time(perf_lines[i], labels[i], i);
     }
-    string_format(perf_lines[i], "BOTH %d OF %d  T0 %d T1 %d R %d", page.both,
+    string_format(perf_lines[i], "B %d/%d T0 %d T1 %d R %d E %d", page.both,
                   page.wanted, page.held[HELD_FIRST], page.held[HELD_SECOND],
-                  page.held[HELD_PVR]);
+                  page.held[HELD_PVR], page.held[HELD_SPARE]);
     string_format(perf_lines[i + 1], "DROP %d STOP %d LATE %d  OL %u",
                   page.held[HELD_DROPPED], page.held[HELD_STOPPED],
                   page.held[HELD_LATE], at_most(overflows, 99));
@@ -577,18 +607,106 @@ static void perf_write(void)
                   page_out < STORES ? stores[page_out] : "-", fullest);
 }
 
-/* write the page's lines for the half second ending, and start the next */
+void overlay_task_time(void (*call)(struct task *task), Uint32 began, int draw)
+{
+    Uint32 counts = syTmrGetCount() - began;
+    struct task_table *table = draw ? &task_draws : &task_steps;
+    Uint32 key = (Uint32)call;
+    struct task_row *row;
+    int i;
+
+    for (i = 0; i < TASK_PROBES; i++) {
+        row = &table->rows[((key >> 2) + (Uint32)i) % TASK_ROWS];
+        if (row->key == key) {
+            row->counts += counts;
+            return;
+        }
+        if (row->key == 0) {
+            row->key = key;
+            row->counts = counts;
+            return;
+        }
+    }
+    table->other += counts;
+}
+
+static int task_line_write(char *line, struct task_table *table,
+                           const char *kind)
+{
+    struct task_row *most = NULL;
+    Uint32 counts = table->other;
+    Uint32 key = 0;
+    Uint32 mean;
+    int i;
+
+    for (i = 0; i < TASK_ROWS; i++) {
+        if (table->rows[i].counts > counts) {
+            most = &table->rows[i];
+            counts = most->counts;
+        }
+    }
+    if (counts == 0 || counter_frames == 0) {
+        return FALSE;
+    }
+    if (most == NULL) {
+        table->other = 0;
+    } else {
+        key = most->key;
+        most->counts = 0;
+    }
+    mean = time_hundredths(counts / counter_frames);
+    if (most == NULL) {
+        string_format(line, "%s OTHER     %2u.%02u", kind, mean / 100,
+                      mean % 100);
+    } else {
+        string_format(line, "%s %08x  %2u.%02u", kind, key, mean / 100,
+                      mean % 100);
+    }
+    return TRUE;
+}
+
+static void tasks_write(void)
+{
+    int i;
+
+    tasks_count = 0;
+    for (i = 0; i < TASK_DRAWS &&
+                task_line_write(tasks_lines[tasks_count], &task_draws, "DRAW");
+         i++) {
+        tasks_count++;
+    }
+    while (tasks_count < TASKS_LINES &&
+           task_line_write(tasks_lines[tasks_count], &task_steps, "STEP")) {
+        tasks_count++;
+    }
+}
+
+/* write the page's lines for the half second ending. the cache page's next
+ * pair starts counting */
 static void readout_write(void)
 {
     if (readout == READOUT_PERF) {
         perf_write();
-    } else {
+    } else if (readout == READOUT_CACHE) {
         cache_write(cache_pair);
         cache_pair = (cache_pair + 1) % PAIRS;
         pair_start();
+    } else if (readout == READOUT_TASKS) {
+        tasks_write();
     }
+}
+
+/* clear the sums of the counter's half second and of the page's */
+static void counter_clear(void)
+{
     memset(&page, 0, sizeof(page));
     memset(&counts, 0, sizeof(counts));
+    if (readout == READOUT_TASKS) {
+        memset(&task_draws, 0, sizeof(task_draws));
+        memset(&task_steps, 0, sizeof(task_steps));
+    }
+    counter_frames = counter_split = counter_reason = 0;
+    counter_sum.busy = counter_sum.gpu = counter_peak = counter_gpu_peak = 0;
 }
 
 /* clear the page the readout stepped to, and write its lines from no
@@ -597,12 +715,11 @@ static void readout_start(void)
 {
     int i;
 
-    memset(&page, 0, sizeof(page));
-    memset(&counts, 0, sizeof(counts));
+    counter_clear();
     page_timed = FALSE;
     sampling_fps = FALSE;
-    counter_frames = counter_split = counter_reason = 0;
-    counter_sum.busy = counter_sum.gpu = counter_peak = counter_gpu_peak = 0;
+    overlay_timing = readout == READOUT_TASKS;
+    tasks_count = 0;
     if (readout == READOUT_FPS) {
         strcpy(fps_line, "-- FPS");
     } else if (readout >= READOUT_PERF) {
@@ -663,7 +780,8 @@ static void page_measure(enum present_shown shown,
     }
 }
 
-/* refresh the displayed rate from completed flips once per half second */
+/* refresh the displayed rate once per half second, from the pictures sent
+ * to be shown in it */
 static int fps_sample(Uint32 now)
 {
     Uint32 span = now - counter_start;
@@ -691,10 +809,10 @@ static int fps_sample(Uint32 now)
 
 /* fold the frame into the counter's half second. shown is present_shown's.
  * once the half second has passed at now, write the counter's line. it shows
- * the pictures presented a second, then the mean busy and render times in
- * milliseconds. dividing the span by the flips can't overflow, however long
- * a movie draws the half second out. the busy peak sets its color: green,
- * amber past 90 percent of the frame's budget, red past it */
+ * the pictures sent to be shown a second, then the mean busy and render
+ * times in milliseconds. dividing the span by the flips can't overflow,
+ * however long a movie draws the half second out. the busy peak sets its
+ * color: green, amber past 90 percent of the frame's budget, red past it */
 static void counter_measure(Uint32 now, enum present_shown shown)
 {
     static const Uint32 colors[3] = {0x60e080, 0xffc040, 0xff5050};
@@ -702,7 +820,13 @@ static void counter_measure(Uint32 now, enum present_shown shown)
         [HELD_LATE] = 'T',   [HELD_STOPPED] = 'T', [HELD_FULL] = 'C',
         [HELD_FIRST] = 'T',  [HELD_PVR] = 'R',     [HELD_SECOND] = 'T',
         [HELD_BITMAP] = 'B', [HELD_SPARE] = 'E'};
+#if REGION > REGION_JAPAN
+    Uint32 budget =
+        frame_interval *
+        (display_mode == DISPLAY_MODE_PAL50 ? PAL_VSYNC_COUNTS : VSYNC_COUNTS);
+#else
     Uint32 budget = frame_interval * VSYNC_COUNTS;
+#endif
     int busy;
     int gpu;
 
@@ -731,10 +855,7 @@ static void counter_measure(Uint32 now, enum present_shown shown)
         colors[(counter_peak * 10 > budget * 9) + (counter_peak > budget)];
     modes_write();
     readout_write();
-    counter_frames = 0;
-    counter_split = counter_reason = 0;
-    counter_sum.busy = counter_sum.gpu = 0;
-    counter_peak = counter_gpu_peak = 0;
+    counter_clear();
 }
 
 /* how many lines the readout's page shows under the modes' line */
@@ -742,6 +863,7 @@ static int readout_lines(void)
 {
     return readout == READOUT_PERF    ? PERF_LINES
            : readout == READOUT_CACHE ? CACHE_LINES
+           : readout == READOUT_TASKS ? tasks_count
                                       : 0;
 }
 
@@ -752,7 +874,9 @@ static int readout_under(const char **under)
     int i;
 
     for (i = 0; i < lines; i++) {
-        under[i] = readout == READOUT_PERF ? perf_lines[i] : cache_lines[i];
+        under[i] = readout == READOUT_PERF    ? perf_lines[i]
+                   : readout == READOUT_CACHE ? cache_lines[i]
+                                              : tasks_lines[i];
     }
     return lines;
 }
@@ -815,6 +939,12 @@ void overlay_end(Uint32 wait, Uint32 busy, int late)
                 fps_sample(wait);
             }
         }
+    } else {
+        /* the counter's half second and the page's start again, empty,
+         * from a skip's last frame, so that no sample spans the skip */
+        counter_clear();
+        counter_start = wait;
+        counter_flips = _nj_vsync_count_;
     }
     page_timed = FALSE;
     if (counting) {
@@ -856,7 +986,7 @@ void overlay_draw(void)
 
 int overlay_page(void)
 {
-    readout = readout == READOUT_CACHE ? READOUT_OFF : readout + 1;
+    readout = readout == READOUT_TASKS ? READOUT_OFF : readout + 1;
     readout_start();
     return readout != READOUT_OFF;
 }
@@ -864,7 +994,8 @@ int overlay_page(void)
 void overlay_note(int toggle)
 {
     static const char *const names[TOGGLES] = {"READOUT", "16:9", "60 FPS"};
-    static const char *const readouts[] = {"OFF", "FPS", "PERF", "CACHE"};
+    static const char *const readouts[] = {"OFF", "FPS", "PERF", "CACHE",
+                                           "TASKS"};
 
     string_format(note.text, "%s %s", names[toggle],
                   toggle == TOGGLE_READOUT ? readouts[readout]

@@ -12,6 +12,9 @@
 #include "object/common.h"
 #include "object/placement.h"
 #include "stg05/flame_skull.h"
+#ifdef NONMATCHING
+#include "system/frame.h"
+#endif
 #include "system/task.h"
 #include "system/util.h"
 
@@ -188,6 +191,9 @@ void flame_skull_step(struct task *task)
             ACTION(work)->action = &flame_skull_action;
             collision_init(task, flame_skull_shapes, COLLISION_OBJECT, 1, 2);
             work->scl.z = 0.0F;
+#if REGION > REGION_JAPAN
+            task->draw = flame_skull_draw;
+#endif
             break;
         case SKULL_OPEN:
             if (++JAW_FRAME(work) > SKULL_OPENED) {
@@ -249,7 +255,19 @@ static void flame_skull_draw(struct task *task)
     struct task_work *work = task->work;
     Angle ang;
 
+#ifdef NONMATCHING
+    /* the skull has no callback, so the pass of a split frame, a frame of
+     * play shown as two pictures, replays step 0's draw of it and its jaw
+     * for the second. step 1 draws it for that picture where port.h's
+     * FRAME_DRAWS says. where it says not, the pass replays step 0's draw */
+    if (!FRAME_DRAWS()) {
+        return;
+    }
+    present_untimed(TRUE);
+    if (draw_in_view_any_step(work->pos.x, work->pos.y, work->pos.z, 100.0F)) {
+#else
     if (draw_in_view(work->pos.x, work->pos.y, work->pos.z, 100.0F)) {
+#endif
         njSetTexture(&obj_mountain_texlist);
         njPushMatrix(NULL);
         njTranslateV(NULL, &work->pos);
@@ -260,4 +278,7 @@ static void flame_skull_draw(struct task *task)
         draw_reset_light();
         njPopMatrix(1);
     }
+#ifdef NONMATCHING
+    present_untimed(FALSE);
+#endif
 }

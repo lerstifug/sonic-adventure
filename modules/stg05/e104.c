@@ -218,7 +218,11 @@ enum e104_action {
 #define SE_E104_JUMP 783
 #define SE_E104_LAND 785
 /* played as the stage clears */
+#if REGION <= REGION_JAPAN
 #define SE_E104_DOWN 0x530
+#else
+#define SE_E104_DOWN 0x527
+#endif
 
 /* the line by which the camera frames it and player 0 */
 static NJS_POINT3 e104_camera_points[2] = {
@@ -1083,9 +1087,18 @@ static void e104_defeat(struct task *task)
         }
         break;
     case 2:
+#if REGION <= REGION_JAPAN
         if (!(e104->flags & E104_LANDED)) {
             e104->ticks = 0;
         }
+#else
+        /* it counts as on the floor once it has landed or been pushed */
+        if (!(e104->flags & E104_LANDED)) {
+            if (!(work->collision->flags & COLLISION_PUSHED)) {
+                e104->ticks = 0;
+            }
+        }
+#endif
         if (e104->ticks >= E104_DEFEAT_WAIT) {
             e104->flags &= ~(E104_SMOKES | E104_SPARKS);
             e104->motion.wanted = ACTION_DEFEAT;
@@ -1135,7 +1148,17 @@ static void e104_defeat(struct task *task)
 static void e104_run_mode(struct task *task)
 {
     struct task_work *work = task->work;
+#if REGION > REGION_JAPAN
+    struct e104 *e104 = task->extra;
+#endif
 
+#if REGION > REGION_JAPAN
+    /* @hack redundant: a read of the record's flags that does nothing, for
+     * the image's MOV.L @(44,R14),R5 at the top of e104_run_mode, which
+     * loads task->extra and never uses it; without it the load goes and the
+     * function is 4 bytes short */
+    (void)e104->flags;
+#endif
     switch (work->mode) {
     case E104_INTRO:
         if (work->submode != 0) {
@@ -1289,9 +1312,30 @@ static void e104_draw(struct task *task)
         draw_tree(&e104_jet_object);
         if (e104->flags & E104_FLYING) {
             njSetTexture(&e102effect_texlist);
+#ifdef NONMATCHING
+            {
+                /* explicit = {0} keeps these in .data; overlay .bss is not
+                 * zeroed on load */
+                static NJS_MATERIAL flame_mats[4] = {0};
+                static NJS_MODEL flame_models[4] = {0};
+                static NJS_OBJECT flame_objects[4] = {0};
+                int fi = (e104->ticks >> 1) & 3;
+
+                if (flame_objects[fi].model == NULL) {
+                    flame_mats[fi] = e102_flame->model->mats[0];
+                    flame_mats[fi].attr_texId = fi + 8;
+                    flame_models[fi] = *e102_flame->model;
+                    flame_models[fi].mats = &flame_mats[fi];
+                    flame_objects[fi] = *e102_flame;
+                    flame_objects[fi].model = &flame_models[fi];
+                }
+                njSimpleDrawObject(&flame_objects[fi]);
+            }
+#else
             e102_flame->model->mats[0].attr_texId =
                 ((e104->ticks >> 1) & 3) + 8;
             njSimpleDrawObject(e102_flame);
+#endif
         }
         njPopMatrix(1);
     }

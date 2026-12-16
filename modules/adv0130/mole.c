@@ -33,18 +33,30 @@
 #include "system/task.h"
 #include "system/util.h"
 
+#if REGION <= REGION_JAPAN
 #define TEXT_1_LENGTH 15
 #define TEXT_2_LENGTH 2
 #define TEXT_3_LENGTH 6
+#else
+#define TEXT_1_LENGTH 10
+#define TEXT_2_LENGTH 3
+#define TEXT_3_LENGTH 15
+#endif
 #define TEXT_4_LENGTH 3
 #define TEXT_5_LENGTH 5
 #define TEXT_6_LENGTH 4
 #define TEXT_7_LENGTH 5
 #define TEXT_8_LENGTH 9
 #define TEXT_9_LENGTH 15
+#if REGION <= REGION_JAPAN
 #define TEXT_10_LENGTH 20
 #define TEXT_11_LENGTH 15
 #define TEXT_12_LENGTH 11
+#else
+#define TEXT_10_LENGTH 27
+#define TEXT_11_LENGTH 23
+#define TEXT_12_LENGTH 22
+#endif
 #include "adv0130/mole/text.inc"
 
 /* the machine, and each kind of target's object, motion, shape motion and
@@ -243,7 +255,11 @@ enum mole_flash { FLASH_NONE, FLASH_BACK, FLASH_RED };
 /* the scale the board's sprites draw at */
 #define BOARD_SCALE 0.2F
 /* how far a message scrolls each draw, and where it starts again */
+#if REGION <= REGION_JAPAN
 #define SCROLL_STEP 0.5F
+#else
+#define SCROLL_STEP 1.0F
+#endif
 #define SCROLL_END 100.0F
 /* the places the best, the time and the score take */
 #define SCORE_DIGITS 4
@@ -545,6 +561,25 @@ void mole_step(struct task *task)
         game = EXTRA(task)->game;
         mole_draw_game(task);
     } else {
+#ifdef NONMATCHING
+        /* the machine's step draws its targets and its board ahead of its
+         * moves of them: of the time, the score and the targets, of the
+         * panel's flash, of the message and its scroll, and of the text's
+         * wait, which the step's end counts down. so the second picture's
+         * pass draws them all as the frame's last step found them. they lie
+         * together in the game, from time_left to its end, with the board's
+         * place and angles, which only MOLE_INIT sets. the board's
+         * screen follows work->mode, which the pass gives as the frame left
+         * it. where the last step changed the mode, the pass draws the new
+         * mode's screen from these bytes. a screen draws no text on its
+         * first draw, so that picture shows the panel starting to turn, and
+         * no text. MOLE_INIT makes the game */
+        if (game != NULL) {
+            present_found(&game->time_left,
+                          sizeof(struct mole_game) -
+                              __builtin_offsetof(struct mole_game, time_left));
+        }
+#endif
         switch (work->mode) {
         case MOLE_INIT:
             work->mode = MOLE_WAIT;
@@ -560,6 +595,13 @@ void mole_step(struct task *task)
             game->ang.y = work->ang.y;
             game->ang.z = work->ang.z;
             game->message = MESSAGE_NONE;
+#if REGION > REGION_JAPAN
+            /* @hack redundant: a discarded read of the first target's
+             * height, which puts the loop's 0 straight in R13 and its copy
+             * in R9 (0x0c9281d6, 0x0c9281e2); without it, the 0 goes through
+             * R5 and 253 of 543 words differ */
+            (void)game->targets[0].height;
+#endif
             for (i = 0; i < MOLE_TARGETS; i++) {
                 game->targets[i].height = TARGET_HIDDEN;
                 if (get_character() == CHARACTER_AMY) {
@@ -635,6 +677,12 @@ static void mole_draw_game(struct task *task)
     Angle ang;
 
     if (draw_in_view(work->pos.x, work->pos.y, work->pos.z, MOLE_VIEW)) {
+#if REGION > REGION_JAPAN
+        /* @hack redundant: a discarded read of the panel's first corner,
+         * which puts the loop's 0 in R13 and its copy in R12 (0x0c928594);
+         * without it, 236 of 397 words differ */
+        (void)mole_panel_points[0].x;
+#endif
         game = EXTRA(task)->game;
         njSetTexture(&mole_texlist);
         njPushMatrix(NULL);
@@ -646,9 +694,22 @@ static void mole_draw_game(struct task *task)
         draw_tree(&mole_machine_object);
         for (i = 0; i < MOLE_TARGETS; i++) {
             if (game->targets[i].height > TARGET_HIDDEN) {
+#if REGION <= REGION_JAPAN
                 njPushMatrix(NULL);
                 njTranslate(NULL, mole_holes[i].x, game->targets[i].height,
                             mole_holes[i].z);
+#else
+                struct mole_hole *hole;
+                Float z;
+
+                njPushMatrix(NULL);
+                /* @hack spelling: z read in hole's assignment, which reads it
+                 * through the holes' cursor (FMOV.S @(R0,R11),FR6 at
+                 * 0x0c9285b8); as hole->z in the call, 228 of 397 words
+                 * differ */
+                z = (hole = &mole_holes[i])->z;
+                njTranslate(NULL, hole->x, game->targets[i].height, z);
+#endif
                 njScale(NULL, TARGET_SCALE, 1.0F, TARGET_SCALE);
                 njEasyDrawShapeMotion(mole_looks[game->targets[i].kind].object,
                                       mole_looks[game->targets[i].kind].motion,
@@ -696,10 +757,16 @@ static struct mole_game *mole_alloc(void)
     if ((record = heap_alloc(sizeof(*record))) != NULL) {
     }
     bytes = (Uint8 *)record;
+#if REGION <= REGION_JAPAN
     /* NOLINTNEXTLINE(clang-diagnostic-sign-compare) */
     for (i = 0; i < sizeof(*record); i++) {
         bytes[i] = 0;
     }
+#else
+    for (i = 0; i < (int)sizeof(*record); i++) {
+        bytes[i] = 0;
+    }
+#endif
     return record;
 }
 
@@ -710,6 +777,7 @@ static void mole_target_step(struct task *task)
 }
 
 /* start a round when Amy presses A at the machine */
+#if REGION <= REGION_JAPAN
 static void mole_wait(struct task *task, struct task_work *work)
 {
     int i;
@@ -728,6 +796,26 @@ static void mole_wait(struct task *task, struct task_work *work)
         sound_play(SE_SWITCH, 0, 0, 0);
     }
 }
+#else
+static void mole_wait(struct task *task, struct task_work *work)
+{
+    int i;
+
+    if (get_character() == CHARACTER_AMY &&
+        (pad_records[0].press & PDD_DGT_TA) &&
+        spheres_overlap(&player_work[0]->pos, AMY_RADIUS, &work->pos,
+                        MOLE_RADIUS)) {
+        for (i = 0; i < MOLE_TARGETS; i++) {
+            game->targets[i].mode = TARGET_NEW;
+        }
+        game->time_left = MOLE_TIME;
+        game->score = 0;
+        work->mode = MOLE_READY;
+        game->timer = MOLE_READY_STEPS;
+        sound_play(SE_SWITCH, 0, 0, 0);
+    }
+}
+#endif
 
 static void mole_ready(struct task *task, struct task_work *work)
 {
@@ -1315,7 +1403,22 @@ static void mole_draw_panel(struct mole_panel_look *look)
     }
     mole_panel_colors[1].color = mole_panel_colors[2].color =
         mole_panel_colors[3].color = mole_panel_colors[0].color;
+#ifdef NONMATCHING
+    {
+        /* the board's draw on a frame's first step alone moves the half
+         * width on, and the first picture shows the move. the second
+         * picture's pass draws it half the next move on. mole_draw_game puts
+         * the width back */
+        Float shown = mole_panel_points[0].x;
+
+        approach_float(&mole_panel_points[0].x, look->width);
+        if (frame_redrawing) {
+            mole_panel_points[0].x = (shown + mole_panel_points[0].x) * 0.5F;
+        }
+    }
+#else
     approach_float(&mole_panel_points[0].x, look->width);
+#endif
     mole_panel_points[1].x = mole_panel_points[0].x;
     mole_panel_points[2].x = mole_panel_points[3].x = -mole_panel_points[0].x;
     njColorBlendingMode(NJD_SOURCE_COLOR, NJD_COLOR_BLENDING_ONE);
@@ -1446,6 +1549,12 @@ static void mole_draw_scroll(char *string, Float progress)
     int length;
     int place;
 
+#ifdef NONMATCHING
+    /* the board's draw moves the scroll on after this draw, once a frame.
+     * the second picture's pass draws it halfway between the two first
+     * pictures */
+    progress = HALFWAY_BACK(progress, SCROLL_STEP);
+#endif
     sprite.tlist = &mole_texlist;
     sprite.tanim = (NJS_TEXANIM *)&mole_scroll_texanim;
     sprite.sy = 2.0F;

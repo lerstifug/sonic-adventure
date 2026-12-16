@@ -14,8 +14,14 @@
  * all up, the game sees none of them */
 void port_chord(PDS_PERIPHERAL *pad);
 
-/* the cache counters belong to the Dreamcast */
-enum readout_page { READOUT_OFF, READOUT_FPS, READOUT_PERF, READOUT_CACHE };
+/* the cache counters and per-task profiler belong to the Dreamcast */
+enum readout_page {
+    READOUT_OFF,
+    READOUT_FPS,
+    READOUT_PERF,
+    READOUT_CACHE,
+    READOUT_TASKS
+};
 
 /* each machine's overlay.c defines overlay_page and overlay_note for
  * port_chord. overlay_page steps the readout to its next page as up steps
@@ -29,7 +35,9 @@ void overlay_note(int toggle);
 #define CURTAIN_FADE 8
 /* the drawn frames the curtain has faded in. it is 0 where the curtain has
  * lifted, and CURTAIN_FADE where it has fallen. a machine draws the curtain
- * with this over CURTAIN_FADE for its opacity */
+ * with this over CURTAIN_FADE for its opacity. its overlay calls it only as
+ * it draws over a picture, so a call at CURTAIN_FADE tells port.c that a
+ * picture showed the curtain whole */
 int port_curtain_level(void);
 
 #endif

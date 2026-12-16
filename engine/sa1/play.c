@@ -116,7 +116,15 @@ static sa_pc_options options = {.flags = SA_PC_WINDOW | SA_PC_SOUND,
                                 .title = "Sonic Adventure"};
 static const char *build_root = NATIVE_BUILD_IMAGES;
 static int paced = 1;
-static int wide, fast;
+/* wide: the settings' aspect, 1 for 16:9. the PSP's screen is 16:9, so
+ * there the game starts at 16:9 unless the settings say 4:3. fast: the
+ * settings' fps, 1 for 60, 0 for 30, -1 where they don't say */
+#ifdef __psp__
+static int wide = 1;
+#else
+static int wide;
+#endif
+static int fast = -1;
 static const char *pictures_dir;
 static FILE *video, *times, *audio;
 /* the frames of sound the audio file holds, and the time their render took */
@@ -225,8 +233,8 @@ static int setting(const char *name, const char *value)
         return wide || !strcmp(value, "4:3") ? 1 : -1;
     }
     if (!strcmp(name, "fps")) {
-        fast = !strcmp(value, "60");
-        return fast || !strcmp(value, "30") ? 1 : -1;
+        fast = !strcmp(value, "60") ? 1 : !strcmp(value, "30") ? 0 : -1;
+        return fast >= 0 ? 1 : -1;
     }
     return 0;
 }
@@ -262,6 +270,13 @@ int native_play_option(const char *name, const char *value)
     } else if (!strcmp(name, "--pictures")) {
         pictures_dir = value;
         options.flags |= SA_PC_READBACK;
+    } else if (!strcmp(name, "--story")) {
+        /* C:S, a character's story begun at its section S, as the PS2's
+         * settings' story line does (engine/sa1/movie.c) */
+        if (sscanf(value, "%d:%d", &native_target_story, &native_target_section) != 2) {
+            fprintf(stderr, "sa1: %s won't take \"%s\"\n", name, value);
+            exit(2);
+        }
     } else if (!strcmp(name, "--video")) {
         if (!(video = fopen(value, "wb"))) {
             fprintf(stderr, "sa1: can't write %s\n", value);
@@ -636,14 +651,16 @@ static void wait_vsync(void)
     sa1_figures.waited_ns += now_ns() - now;
 }
 
-/* one sample of the pad, as the game's own read begins */
-static void read_pad(void *record)
+/* one sample of port's pad, as the game's own read begins: 0 where no pad
+ * is there */
+static int read_pad(void *record, uint32_t port)
 {
     struct peripheral *pad = record;
     uint32_t game = native_fpu_host();
     sa_pad sample;
+    sa_result result = sa_input_sample(engine, port, &sample);
 
-    if (sa_input_sample(engine, 0, &sample) == SA_OK) {
+    if (result == SA_OK) {
         pad->press = sample.on & ~pad->on;
         pad->release = pad->on & ~sample.on;
         pad->on = sample.on;
@@ -661,6 +678,7 @@ static void read_pad(void *record)
         pad->release = 0;
     }
     native_fpu_game(game);
+    return result == SA_OK;
 }
 
 /* the live pad's shaking, as the slice's vibration calls give it */
@@ -765,8 +783,11 @@ void native_play_open(const char *disc, int recorded)
     if (wide) {
         sa1_wide_on();
     }
-    if (fast) {
-        sa1_fast_on();
+    /* fps 30 holds the 60 fps toggle off as fps 60 holds it on: a save that
+     * kept it on turned it on again at its load, where the settings asked
+     * for 30 */
+    if (fast >= 0) {
+        sa1_fast_set(fast);
     }
     next_vsync = now_ns();
     native_picture_sink = give_picture;

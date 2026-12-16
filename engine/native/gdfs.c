@@ -10,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef SA_SMALL
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 /* minwindef.h's empty near and far would erase sa_engine.h's fields */
@@ -18,6 +22,7 @@
 #endif
 
 #include "native.h"
+#include "pack.h"
 #include "sa_engine.h"
 
 #define GDD_ERR_OK 0
@@ -74,6 +79,32 @@ static int entry_nocase(const char *folder, const char *name, char *out,
     static int listed;
     int at;
 
+#ifdef SA_SMALL
+    /* the name as asked first, a file's or a folder's, whose open answers
+     * where a host's names are the disc's in any case (PCSX2's host:, FAT,
+     * the disc's own). a listing reads each name by the BIOS FILEIO's dread,
+     * which races sifman's DMA tags as its getstat does (engine/ps2/files.c):
+     * the first, the disc's top folder of hundreds, broke the IOP's answers
+     * once the heap's blocks lay elsewhere. so no listing: a name that
+     * doesn't open isn't there */
+    {
+        int wrote = snprintf(out, size, "%s/%s", folder, name);
+        int fd;
+        DIR *dir;
+
+        if (wrote >= 0 && (size_t)wrote < size) {
+            if ((fd = open(out, O_RDONLY)) >= 0) {
+                close(fd);
+                return 1;
+            }
+            if ((dir = opendir(out))) {
+                closedir(dir);
+                return 1;
+            }
+        }
+        return 0;
+    }
+#endif
     for (at = 0; at < listed; at++) {
         if (!strcmp(kept[at].folder, folder)) {
             break;
@@ -117,29 +148,65 @@ static int entry_nocase(const char *folder, const char *name, char *out,
     }
     for (size_t i = 0; i < kept[at].count; i++) {
         if (kept[at].names[i] && !strcasecmp(kept[at].names[i], name)) {
-            snprintf(out, size, "%s/%s", folder, kept[at].names[i]);
-            return 1;
+            int wrote = snprintf(out, size, "%s/%s", folder, kept[at].names[i]);
+
+            return wrote >= 0 && (size_t)wrote < size;
         }
     }
     return 0;
 }
 
 /* name's entry in the current directory, as the disc spells it, in out */
+static int find_nocase(const char *name, char *out, size_t size);
+
+/* name in the current directory, open to read, or null. a small host's names
+ * open in any case (entry_nocase), so its path goes to fopen as asked: the
+ * open entry_nocase tries first was a second open of each file, some 30 ms
+ * on an MMCE's card */
+static FILE *open_nocase(const char *name)
+{
+    char path[1024];
+
+#ifdef _EE
+    /* the disc's pack first: the streams, which it leaves out, are files of
+     * their own (engine/ps2/pack.c) */
+    {
+        FILE *packed;
+
+        snprintf(path, sizeof path, "%s%s%s", directory, directory[0] ? "/" : "", name);
+        if ((packed = ps2_pack_fopen(PACK_DISC, path))) {
+            return packed;
+        }
+    }
+#endif
+#ifdef SA_SMALL
+    int wrote = snprintf(path, sizeof path, "%s/%s%s%s", native_disc, directory,
+                         directory[0] ? "/" : "", name);
+
+    return wrote >= 0 && (size_t)wrote < sizeof path
+               ? native_buffered(fopen(path, "rb"))
+               : NULL;
+#else
+    return find_nocase(name, path, sizeof path)
+               ? native_buffered(fopen(path, "rb"))
+               : NULL;
+#endif
+}
+
 static int find_nocase(const char *name, char *out, size_t size)
 {
     char path[512];
+    int wrote = snprintf(path, sizeof path, "%s/%s", native_disc, directory);
 
-    snprintf(path, sizeof path, "%s/%s", native_disc, directory);
+    if (wrote < 0 || (size_t)wrote >= sizeof path) {
+        return 0;
+    }
     return entry_nocase(path, name, out, size);
 }
 
 FILE *native_disc_file(const char *name)
 {
-    char path[1024];
-
-    return find_nocase(name, path, sizeof path)
-               ? native_buffered(fopen(path, "rb"))
-               : NULL;
+    return open_nocase(name);
 }
 
 uint32_t native_disc_file_id(const char *name)
@@ -260,16 +327,25 @@ static int folder_nocase(const char *path, size_t held, char *out, size_t size)
 {
     char name[256], next[1024];
     size_t end;
+    int wrote = snprintf(out, size, "%s", native_disc);
 
-    snprintf(out, size, "%s", native_disc);
+    if (wrote < 0 || (size_t)wrote >= size) {
+        return 0;
+    }
     for (size_t at = 0; at < held; at = end + 1) {
         for (end = at; end < held && path[end] != '/'; end++) {
+        }
+        if (end - at >= sizeof name) {
+            return 0;
         }
         snprintf(name, sizeof name, "%.*s", (int)(end - at), path + at);
         if (!entry_nocase(out, name, next, sizeof next)) {
             return 0;
         }
-        snprintf(out, size, "%s", next);
+        wrote = snprintf(out, size, "%s", next);
+        if (wrote < 0 || (size_t)wrote >= size) {
+            return 0;
+        }
     }
     return 1;
 }
@@ -391,15 +467,37 @@ int32_t gdFsChangeDir(const char *name)
     } else {
         size_t used = strlen(directory);
 
+#ifdef _EE
+        /* a folder the disc's pack holds, where no loose folder need lie */
+        {
+            const struct pack_entry *folder;
+
+            snprintf(path, sizeof path, "%s%s%s", directory, used ? "/" : "", name);
+            if ((folder = ps2_pack_find(PACK_DISC, path)) && folder->packed == SA_PACK_FOLDER) {
+                if (strlen(path) >= sizeof directory) {
+                    return GDD_ERR_NOTFOUND;
+                }
+                snprintf(directory, sizeof directory, "%s", path);
+                return GDD_ERR_OK;
+            }
+        }
+#endif
         if (!find_nocase(name, path, sizeof path)) {
             return GDD_ERR_NOTFOUND;
         }
         if (!(dir = opendir(path))) {
             return GDD_ERR_NOTDIR;
         }
+        const char *base = strrchr(path, '/') + 1;
+        size_t need = (used ? 1 : 0) + strlen(base);
+
+        if (need >= sizeof directory - used) {
+            closedir(dir);
+            return GDD_ERR_NOTFOUND;
+        }
         closedir(dir);
         snprintf(directory + used, sizeof directory - used, "%s%s",
-                 used ? "/" : "", strrchr(path, '/') + 1);
+                 used ? "/" : "", base);
     }
     return GDD_ERR_OK;
 }
@@ -414,7 +512,6 @@ static void cant_read(const char *name, const char *why)
  * size, or sizes past them, doesn't open */
 struct gdfs *gdFsOpen(const char *name, void *dirrec)
 {
-    char path[1024];
     FILE *file;
     long size = 0;
     const char *why = NULL;
@@ -426,8 +523,7 @@ struct gdfs *gdFsOpen(const char *name, void *dirrec)
         fprintf(stderr, "sa1: open %s, at vsync %lu\n", name, native_vsyncs);
     }
 #endif
-    if (!find_nocase(name, path, sizeof path) ||
-        !(file = native_buffered(fopen(path, "rb")))) {
+    if (!(file = open_nocase(name))) {
         fprintf(stderr, "sa1: no file %s on the disc\n", name);
         return NULL;
     }

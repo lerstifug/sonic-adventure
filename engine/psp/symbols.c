@@ -63,6 +63,17 @@ int psp_names_read(FILE *file, uint32_t moved, int kept)
         free(t);
         return -1;
     }
+    /* names.bin of another link names other places (names.h) */
+    if (kept && head.mark != psp_build_mark) {
+        /* lines the screen's report holds whole (engine/ps2/report.c) */
+        fprintf(stderr, "sa1: names.bin is another build's, mark %08x, not %08x\n", (unsigned)head.mark,
+                (unsigned)psp_build_mark);
+        fprintf(stderr, "sa1: copy SONICADV.ELF, names.bin and SA1PROG.PAK from one build\n");
+        free(t->rows);
+        free(t->text);
+        free(t);
+        return -1;
+    }
     if (kept) {
         moved = (uint32_t)(uintptr_t)console_ram - head.console;
         base = moved;

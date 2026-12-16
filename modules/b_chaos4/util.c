@@ -18,10 +18,17 @@
 #include "player/player.h"
 #include "stage/stage.h"
 #include "system/frame.h"
+#if REGION > REGION_JAPAN
+#include "system/language.h"
+#endif
 #include "system/task.h"
 #include "system/util.h"
 
+#if REGION <= REGION_JAPAN
 #define TEXT_1_LENGTH 50
+#else
+#define TEXT_1_LENGTH 52
+#endif
 #define TEXT_2_LENGTH 9
 #define TEXT_3_LENGTH 9
 #define TEXT_4_LENGTH 9
@@ -30,6 +37,12 @@
 #define TEXT_7_LENGTH 9
 #define TEXT_8_LENGTH 9
 #define TEXT_9_LENGTH 9
+#if REGION > REGION_JAPAN
+#define TEXT_10_LENGTH 60
+#define TEXT_11_LENGTH 37
+#define TEXT_12_LENGTH 59
+#define TEXT_13_LENGTH 50
+#endif
 #include "b_chaos4/util/text.inc"
 
 /* the share of what is left of his turn that chaos4_turn makes a call */
@@ -57,7 +70,11 @@
 #define HINT_TIME 6000
 #define HINT_HEALTH 5.0F
 #define HINT_STEPS 150
+#if REGION <= REGION_JAPAN
 #define HINT_VOICE 0xb9
+#else
+#define HINT_VOICE 0xb7
+#endif
 
 /* an effect sprite's task's work, which overlays struct task_work with
  * fields of its own. speed lies where task_work's ang does */
@@ -80,6 +97,9 @@ static void effect_sprite_create(NJS_SPRITE *sprite, Sint8 frames,
                                  Float jitter);
 static void effect_sprite_step(struct task *task);
 static void effect_sprite_draw(struct task *task);
+#ifdef NONMATCHING
+static void effect_sprite_destroy(struct task *task);
+#endif
 
 /* each emerald's slot, and the boss point it grows at */
 static const int emerald_slots[EMERALDS] = {0, 1, 2, 3};
@@ -103,10 +123,28 @@ static NJS_TEXANIM drop_texanim[1] = {
 #include "b_chaos4/util/drop_texanim.inc"
 };
 
+#if REGION <= REGION_JAPAN
 static const struct script_page hint_pages[2] = {
     {TEXT_1, HINT_STEPS},
     {NULL, 0},
 };
+#else
+/* the hint's page in each language of text_language */
+static const struct script_page hint_pages[TEXT_LANGUAGES][2] = {
+    {{TEXT_1, HINT_STEPS}, {NULL, 0}},  {{TEXT_10, HINT_STEPS}, {NULL, 0}},
+    {{TEXT_11, HINT_STEPS}, {NULL, 0}}, {{TEXT_12, HINT_STEPS}, {NULL, 0}},
+    {{TEXT_13, HINT_STEPS}, {NULL, 0}},
+};
+
+/* the pages by text_language */
+static struct script_page *hint_language_pages[TEXT_LANGUAGES] = {
+    (struct script_page *)hint_pages[TEXT_JAPANESE],
+    (struct script_page *)hint_pages[TEXT_ENGLISH],
+    (struct script_page *)hint_pages[TEXT_FRENCH],
+    (struct script_page *)hint_pages[TEXT_SPANISH],
+    (struct script_page *)hint_pages[TEXT_GERMAN],
+};
+#endif
 
 /* TRUE once the hint has shown, until the module loads again */
 static Bool hint_shown = FALSE;
@@ -197,6 +235,9 @@ static void effect_sprite_create(NJS_SPRITE *sprite, Sint8 frames,
         VECTOR_COPY(&work->pos, pos);
         task->step = effect_sprite_step;
         task->draw = effect_sprite_draw;
+#ifdef NONMATCHING
+        task->destructor = effect_sprite_destroy;
+#endif
     }
 }
 
@@ -232,7 +273,18 @@ static void effect_sprite_draw(struct task *task)
     Angle ang;
     NJS_ARGB color;
 
+#ifdef NONMATCHING
+    /* the sprite moves and then draws. splashes start on any step, so one
+     * that a split frame's step 1 starts drew nothing on step 0, and the
+     * second picture's pass calls no callback of it. so the sprite draws on
+     * step 1 too, where port.h's FRAME_DRAWS says, between
+     * present_untimed's begin and end. it is the second picture's own, and
+     * stands for the one its task drew on step 0 */
+    if (FRAME_DRAWS()) {
+        present_untimed(TRUE);
+#else
     if (frame_step == 0) {
+#endif
         njPushMatrix(NULL);
         color.a = SPRITE_ALPHA;
         color.r = SPRITE_GRAY;
@@ -256,9 +308,22 @@ static void effect_sprite_draw(struct task *task)
         njColorBlendingMode(NJD_DESTINATION_COLOR,
                             NJD_COLOR_BLENDING_BOTHSRCALPHA);
         njPopMatrix(1);
+#ifdef NONMATCHING
+        present_untimed(FALSE);
+#endif
     }
 }
 
+#ifdef NONMATCHING
+/* an effect sprite's destructor, which releases nothing. no picture replays
+ * the draws of a task deleted with a destructor. so a sprite that draws its
+ * last frame on a split frame's step 0, and whose task is deleted on step 1,
+ * is gone from the second picture, as its step 1 left it */
+static void effect_sprite_destroy(struct task *task)
+{
+}
+
+#endif
 void chaos4_hint(void)
 {
     Bool show = FALSE;
@@ -281,7 +346,11 @@ void chaos4_hint(void)
     }
     if (show) {
         hint_shown = TRUE;
+#if REGION <= REGION_JAPAN
         tikal_hint_create((struct script_page *)hint_pages, HINT_VOICE);
+#else
+        tikal_hint_create(hint_language_pages[text_language], HINT_VOICE);
+#endif
     }
 }
 

@@ -25,9 +25,20 @@ static union heap_unit *heap_base;
 static Uint32 heap_size;
 static union heap_unit *heap_first;
 
+#if REGION <= REGION_JAPAN
 char *sygMallocBuild = "\r\nsyMalloc Ver 1.01 Build:Sep 17 1998 19:49:50\r\n";
 /* the major version, then the minor */
 const Uint16 sygMallocVer[2] = {1, 1};
+#else
+/* US 1.005's banner and version, from the disc. its banner's pointer is
+ * const, so SHC writes it in C ahead of the version and the banner */
+#define TEXT_1_LENGTH 46
+#include "shinobi/syMalloc/text.inc"
+#include "shinobi/syMalloc/values.inc"
+char *const sygMallocBuild = TEXT_1;
+/* the version's digits, as SA2's later member declares them: 1.35 */
+const Uint8 sygMallocVer[4] = {VALUE_1, VALUE_2, VALUE_3, VALUE_4};
+#endif
 
 void syMallocInit(void *heap, Uint32 size)
 {
@@ -37,9 +48,16 @@ void syMallocInit(void *heap, Uint32 size)
      * address from R4 into each (0x8c61c2ee and 0x8c61c2f0, and 0x8ce09472
      * and 0x8ce09474 in LOADER.BIN); as two statements, SHC copies it to R2
      * first, and 16 of 26 words differ */
+#if REGION <= REGION_JAPAN
     heap_first = heap_base =
         (union heap_unit *)(((Uint32)heap + sizeof(union heap_unit)) &
                             ~(sizeof(union heap_unit) - 1));
+#else
+    heap_first = heap_base =
+        (union heap_unit *)(((Uint32)heap + sizeof(union heap_unit) - 1) &
+                            ~(sizeof(union heap_unit) - 1));
+    size &= ~(sizeof(union heap_unit) - 1);
+#endif
     heap_size = size;
     free_head.header.next = free_last = &free_head;
     free_head.header.units = 0;
@@ -132,6 +150,9 @@ void *malloc(size_t size)
             return NULL;
         }
     }
+#if REGION > REGION_JAPAN
+    set_imask(mask);
+#endif
 }
 
 void syFree(void *ptr)
@@ -207,10 +228,16 @@ void *realloc(void *ptr, size_t size)
     } else {
         kept = to->header.units;
     }
+#if REGION <= REGION_JAPAN
     /* @hack redundant: an in-place shrink that never runs, kept as in the
      * image, which keeps ptr in R14 (0x8c61c50a) and units in R13 (0x8c61c524);
      * without it, the function runs 4 bytes short and 157 of 163 words
      * differ */
+#else
+    /* @hack redundant: an in-place shrink that never runs, kept as in the
+     * image, which keeps ptr in R14 (0x8c602326) and units in R13 (0x8c602346);
+     * without it, 70 of 141 words differ */
+#endif
     if (0) {
         rest = to + units;
         rest->header.units = kept - units;
@@ -218,6 +245,13 @@ void *realloc(void *ptr, size_t size)
         free(rest + 1);
         return ptr;
     }
+#if REGION > REGION_JAPAN
+    /* @hack redundant: an empty block that never runs, which puts the first
+     * block's units in R3 for the loop's first CMP/HS (0x8c602378); without
+     * it, 2 of 141 words differ */
+    if (0) {
+    }
+#endif
     from = (union heap_unit *)ptr;
     free(ptr);
     before = free_last;
@@ -230,12 +264,32 @@ void *realloc(void *ptr, size_t size)
                 block->header.units -= units;
                 block += block->header.units;
             }
+#if REGION <= REGION_JAPAN
             /* @hack redundant: an empty arm for from == block + 1, which keeps
              * its test (CMP/EQ R14,R12 at 0x8c61c586, and at 0x8ce0970a in
              * LOADER.BIN); without it, the function is 4 bytes shorter and
              * 101 of 163 words differ */
+#else
+            /* @hack redundant: an empty arm for from == block + 1, which keeps
+             * its test (CMP/EQ R14,R12 at 0x8c6023a2); without it, 81 of 141
+             * words differ */
+#endif
             if (from == block + 1) {
             } else if (from < block + 1) {
+#ifdef NONMATCHING
+                /* repairs the copy the tag below names: kept includes the
+                 * header unit, so data_units = kept - 1 units of payload are
+                 * moved backward from the end of from to the end of block+1 */
+                Uint32 data_units = kept > 0 ? kept - 1 : 0;
+
+                if (data_units > 0) {
+                    union heap_unit *src = from + data_units;
+                    to = block + 1 + data_units;
+                    while (to > block + 1) {
+                        *--to = *--src;
+                    }
+                }
+#else
                 /* @bug memory: the copy writes down from block + 1 +
                  * kept to block + 2 (its start at 0x8c61c58e to 0x8c61c592),
                  * while it reads down from the old data's first unit (the loop
@@ -247,7 +301,17 @@ void *realloc(void *ptr, size_t size)
                 for (to = block + 1 + kept; to > block + 1;) {
                     *to-- = *from--;
                 }
+#endif
             } else if (from > block + 1) {
+#ifdef NONMATCHING
+                /* repairs the overrun the tag below names: kept counts the
+                 * header unit, so copy only kept - 1 data units */
+                Uint32 data_units = kept > 0 ? kept - 1 : 0;
+
+                for (to = block + 1; to < block + 1 + data_units;) {
+                    *to++ = *from++;
+                }
+#else
                 /* @bug memory: kept counts the header unit, so the copy
                  * up to block + 1 + kept (0x8c61c5ca to 0x8c61c5ce) moves one
                  * unit more than the smaller block's data (0x8c61c5d4 to
@@ -258,6 +322,7 @@ void *realloc(void *ptr, size_t size)
                 for (to = block + 1; to < block + 1 + kept;) {
                     *to++ = *from++;
                 }
+#endif
             }
             block->header.units = units;
             free_last = before;

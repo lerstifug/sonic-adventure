@@ -820,7 +820,13 @@ static void burst_statue_run(struct task *task)
          * 0x0c916772. through work, SHC increments the mode through R14, an
          * instruction shorter, and 74 of 905 words differ */
         task->work->mode++;
+#if REGION <= REGION_JAPAN
         break;
+#else
+        /* @hack spelling: the switch's last case ends without a break, which
+         * has SHC call collision_register through R3. with one, the call
+         * goes through R2, and 2 of 912 words differ */
+#endif
     }
     collision_register(work);
     if (work->flags & WORLD_TESTED) {
@@ -842,6 +848,28 @@ static void burst_statue_run(struct task *task)
         --TASK_TIMER(work);
     }
 }
+
+#ifdef NONMATCHING
+/* copy of burst_statue_glow_object carrying GLOW_FLAGS permanently so split-
+ * frame replay never sees the restored unlit attrflags; explicit = {0} keeps
+ * these in .data because overlay .bss is not zeroed on load */
+static NJS_MATERIAL burst_statue_glow_lit_mat = {0};
+static NJS_MODEL burst_statue_glow_lit_model = {0};
+static NJS_OBJECT burst_statue_glow_lit_object = {0};
+
+static NJS_OBJECT *burst_statue_glow_lit(void)
+{
+    if (burst_statue_glow_lit_object.model == NULL) {
+        burst_statue_glow_lit_mat = burst_statue_glow_object.model->mats[0];
+        burst_statue_glow_lit_mat.attrflags = GLOW_FLAGS;
+        burst_statue_glow_lit_model = *burst_statue_glow_object.model;
+        burst_statue_glow_lit_model.mats = &burst_statue_glow_lit_mat;
+        burst_statue_glow_lit_object = burst_statue_glow_object;
+        burst_statue_glow_lit_object.model = &burst_statue_glow_lit_model;
+    }
+    return &burst_statue_glow_lit_object;
+}
+#endif
 
 static void burst_statue_draw(struct task *task)
 {
@@ -878,10 +906,15 @@ static void burst_statue_draw(struct task *task)
                 njSin(burst_statue_glow_speed * (Float)TASK_TIMER(work) *
                       ANGLE_PER_DEGREE_CUT),
                 0.0F, 0.0F, 0.0F);
+#ifdef NONMATCHING
+            (void)sizeof attrflags;
+            draw_tree(burst_statue_glow_lit());
+#else
             attrflags = burst_statue_glow_object.model->mats[0].attrflags;
             burst_statue_glow_object.model->mats[0].attrflags = GLOW_FLAGS;
             draw_tree(&burst_statue_glow_object);
             burst_statue_glow_object.model->mats[0].attrflags = attrflags;
+#endif
             draw_set_material(0.0F, 0.0F, 0.0F, 0.0F);
             break;
         case STATUE_BURST:

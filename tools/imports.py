@@ -114,11 +114,13 @@ name, as pastes() reads one.
 
 The check reads each source without the files it includes, so it holds no
 use in one of those to a stage. csource.py's included() finds those files,
-headers and others. The check fails on each macro of such a file that names
-an import, or names a macro that does. It fails on each use uses_in() finds
-in the file too. Each such line names the first source that includes the
-file. A file included() doesn't find, as a body make writes under build/,
-goes unread.
+headers and others, in INCLUDE_ROOTS and then in ENGINE_ROOTS, the
+engine's directories config/gcc.mk has some of make dc's compiles search,
+where src/draw/model.c finds engine/dc/sa1/model.c. The check fails on
+each macro of such a file that names an import, or names a macro that
+does. It fails on each use uses_in() finds in the file too. Each such
+line names the first source that includes the file. A file included()
+doesn't find, as a body make writes under build/, goes unread.
 
 A use with no stage, or with a stage that doesn't read the import's image,
 needs a row of config/1st_read/uses.txt. The row gives the use's place and
@@ -158,7 +160,7 @@ from pathlib import Path
 
 from bodies import has_bodies
 from config import Config, imports
-from csource import GCC, SHC, Token, code, definition, included, macro_directives, tokens
+from csource import GCC, INCLUDE_ROOTS, SHC, Token, code, definition, included, macro_directives, tokens
 from layout import KEYWORDS, identifier
 from shc_object import definitions, section_table
 from stages import USES, stages, uses
@@ -171,6 +173,11 @@ BY_STAGE = (('STAGE_COUNT',), ('STAGE_ROWS',))
 BRACKETS = {'(': ')', '[': ']', '{': '}'}
 # an #include of any file. csource.py's INCLUDED matches only a header's
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
+# the engine's directories, which config/gcc.mk has some of make dc's
+# compiles search ahead of their route's, and the check after INCLUDE_ROOTS,
+# as the other compiles, SHC's among them, don't search them. Both orders
+# find one file while no name an #include gives is a path under both
+ENGINE_ROOTS = ('engine/include', 'engine/sa1', 'engine/dc')
 # the keywords that open a declaration and never an expression: layout.py's
 # KEYWORDS but sizeof
 SPECIFIERS = KEYWORDS - {'sizeof'}
@@ -495,9 +502,15 @@ def uses_in(source, names, numbers, compiler):
     # the places that name each static table or function, by its name. A place is keyed as in staged, or is
     # (None, None) for file scope
     sites = {word: [(None, None)] for word, _ in mentions(rest, statics)}
-    # the tables whose rows have no index
+    # the tables whose rows have no index; a macro whose body is a braced row
+    # (as STAGE_SCRIPTS(...) in a 2D stage table) supplies the row's braces
+    braced = {}
+    for _, name, macro in macro_directives(code(source, compiler=compiler)):
+        braced[name] = (macro is not None and len(macro[1]) >= 2 and macro[1][0] == '{' and macro[1][-1] == '}')
+    braced = {name for name, ok in braced.items() if ok}
     unindexed = {name for name, (extents, rows) in tables.items() for row in rows
-                 if row and (row[0][0] in ('[', '.') or len(extents) > 1 and row[0][0][0] not in '{"')}
+                 if row and (row[0][0] in ('[', '.') or len(extents) > 1 and row[0][0][0] not in '{"'
+                             and row[0][0] not in braced)}
     for name, (extents, rows) in tables.items():
         for index, row in enumerate(rows):
             words = {word for word, _ in row}
@@ -573,7 +586,7 @@ def use_problems(added=(), replaced=None):
     # the first source that includes each file, a source including itself
     texts, includer = {}, {}
     for source, _ in compiled:
-        included(Path(source), texts, INCLUDE)
+        included(Path(source), texts, INCLUDE, INCLUDE_ROOTS + ENGINE_ROOTS)
         for path in texts:
             includer.setdefault(path, source)
     lines, needed = [], set()

@@ -7,6 +7,9 @@
 #include "collision/world.h"
 #include "draw/tree.h"
 #include "player/player.h"
+#if REGION > REGION_JAPAN
+#include "stage/stage.h"
+#endif
 #include "stg01/sea.h"
 #include "stg01/sea_surface.h"
 #include "system/task.h"
@@ -159,6 +162,11 @@ static void beach_sea_step(struct task *task)
     Float strides_x;
     Float strides_z;
 
+#if REGION > REGION_JAPAN
+    if ((Uint8)stage_get_stage_act() != 0) {
+        task_kill(task);
+    }
+#endif
     player_get_history(0, 0, &player, NULL);
     x = work->pos.x;
     z = work->pos.z;
@@ -312,10 +320,15 @@ Float beach_sea_get_height(struct task *sea, Float x, Float z)
     Float distance;
     Float dx;
     Float dz;
+#if REGION > REGION_JAPAN
+    Float center_x;
+    Float center_z;
+#endif
 
     count = (int)VARS(work)->ripples;
     for (i = 0; i < count; i++) {
         ripple = &beach_sea_ripples[i];
+#if REGION <= REGION_JAPAN
         /* @hack spelling: the center copied into dx and dz, which loads it
          * with radius and width, ahead of the subtractions (0x0c90a890 to
          * 0x0c90a89a); subtracted from x and z as it loads, 130 of 166 words
@@ -330,6 +343,17 @@ Float beach_sea_get_height(struct task *sea, Float x, Float z)
          * and FR5 (0x0c90a8a4, 0x0c90a8aa) and 2.0F in FR12 (0x0c90a878);
          * passed to njSqrt as it is, dx and dz take FR15 and FR13, 147 of 166
          * words differ and the function ends 30 bytes early */
+#else
+        center_x = ripple->x;
+        center_z = ripple->z;
+        radius = ripple->radius;
+        width = ripple->width;
+        dx = x - center_x;
+        dz = z - center_z;
+        /* @hack spelling: the sum in distance, which keeps dx and dz in FR4
+         * and FR5 (0x0c90a31c, 0x0c90a322) and 2.0F in FR12 (0x0c90a2f8);
+         * passed to njSqrt as it is, 62 of 146 words differ */
+#endif
         distance = (dx * dx) + (dz * dz);
         distance = njSqrt(distance);
         inner = (radius < width) ? 0.0F : radius - width;
@@ -434,6 +458,10 @@ static void beach_sea_raise_box(Float radius, Float width, Float height,
     int first;
     int end;
     int visits;
+#ifdef DREAMCAST
+    Float inner_squared;
+    Float radius_squared;
+#endif
 #endif
 
     if (min_x > GRID_EDGE) {
@@ -477,6 +505,19 @@ static void beach_sea_raise_box(Float radius, Float width, Float height,
         return;
     }
     inner = (radius < width) ? 0.0F : radius - width;
+#ifdef DREAMCAST
+    /* inner is 0 or more. every ripple starts at a radius of 0, as orca.c
+     * and path_orca.c add them, and beach_sea_step_ripple spreads it by
+     * SPREAD before each raise, so radius is SPREAD or more. so a distance
+     * lies past inner and not past radius where its square lies past
+     * inner's and not past radius's, but for a rounding at the ring's
+     * edges, where the wave's phase lies near a whole turn and raises a
+     * point by nearly 0. the loop then takes the root by SH4ZAM's
+     * FSQRT for the points in the ring alone, where the shipped loop takes
+     * one for each point of the box. the grid's points are only drawn */
+    inner_squared = inner * inner;
+    radius_squared = radius * radius;
+#endif
     first = (int)min_z;
     end = (int)max_z;
     visits = beach_sea_visits;
@@ -486,12 +527,20 @@ static void beach_sea_raise_box(Float radius, Float width, Float height,
             dx = point->x - x;
             dz = point->z - z;
             distance = (dx * dx) + (dz * dz);
+#ifdef DREAMCAST
+            if (distance > inner_squared && !(distance > radius_squared)) {
+                distance = shz_sqrtf_sh4(distance) - radius;
+                distance *= PHASE_PER_UNIT;
+                point->y += njSin((Angle)distance) * height * 2.0F;
+            }
+#else
             distance = njSqrt(distance);
             if (distance > inner && !(distance > radius)) {
                 distance -= radius;
                 distance *= PHASE_PER_UNIT;
                 point->y += njSin((Angle)distance) * height * 2.0F;
             }
+#endif
         }
         visits += end - first;
     }

@@ -225,7 +225,7 @@ found where it runs short, and these give way to it:
   meet takes, and the model cache then goes whole (`heap.cpp`).
 
 Perfect Chaos's opening scene ran the heap out before these; now every stage
-and act runs, the least room at about 450 KB where the model cache fills to
+and act runs, the least room at about 350 KB where the model cache fills to
 its margin.
 
 ## Stages, each checked before the next

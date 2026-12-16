@@ -598,12 +598,17 @@ static void tank_add_side(struct task *task)
             offset.y = 8.0F;
         }
         offset.z = 0.0F;
+#ifdef NONMATCHING
+        zam_vec3_turn_yxz(work->ang.x, work->ang.y, work->ang.z, &offset,
+                          &moved);
+#else
         njPushMatrix(&_unit_matrix_);
         TURN(njRotateZ, work->ang.z);
         TURN(njRotateX, work->ang.x);
         TURN(njRotateY, work->ang.y);
         njCalcVector(NULL, &offset, &moved);
         njPopMatrix(1);
+#endif
         side_work->pos.x = work->pos.x + moved.x;
         side_work->pos.y = work->pos.y + moved.y;
         side_work->pos.z = work->pos.z + moved.z;
@@ -671,6 +676,7 @@ void tank_step(struct task *task)
         njPushMatrix(NULL);
         njTranslateV(NULL, &work->pos);
         TURN(njRotateY, work->ang.y);
+#if REGION <= REGION_JAPAN
         if (work->scl.x < TANK_B_SCALE) {
             njPrintC(NJM_LOCATION(10, 5), "*");
             texture_set_stage();
@@ -691,6 +697,32 @@ void tank_step(struct task *task)
             draw_tree(&tank_c_pipe_object);
             draw_tree(&tank_c_side_object);
         }
+#else
+        /* @hack spelling: TANK_B_SCALE with a unary plus here and in
+         * TANK_INIT, which loads 20.0F ahead of 10.0F at 0x0c90aac4 and keeps
+         * 10.0F in FR14 and 20.0F in FR13; plain, the two trade and 6 of 788
+         * words differ */
+        if (work->scl.x < +TANK_B_SCALE) {
+            njPrintC(NJM_LOCATION(10, 5), "*");
+            texture_set_stage();
+            draw_tree(&tank_a_body_object);
+            draw_tree(&tank_a_top_object);
+            draw_tree(&tank_a_side_object);
+        } else if (work->scl.x < TANK_C_SCALE) {
+            njPrintC(NJM_LOCATION(10, 6), "*");
+            texture_set_stage();
+            draw_tree(&tank_b_body_object);
+            draw_tree(&tank_b_top_object);
+            draw_tree(&tank_b_side_object);
+        } else {
+            njPrintC(NJM_LOCATION(10, 7), "*");
+            texture_set_stage();
+            draw_tree(&tank_c_body_object);
+            draw_tree(&tank_c_top_object);
+            draw_tree(&tank_c_pipe_object);
+            draw_tree(&tank_c_side_object);
+        }
+#endif
         njPopMatrix(1);
         return;
     }
@@ -698,6 +730,7 @@ void tank_step(struct task *task)
     case TANK_INIT:
         work->mode = TANK_STAND;
         STATE(work) = 0;
+#if REGION <= REGION_JAPAN
         if (work->scl.x < TANK_B_SCALE) {
             STATE(work) |= TANK_A;
             collision_init(task, tank_shapes, COLLISION_OBJECT, 1, 2);
@@ -708,6 +741,18 @@ void tank_step(struct task *task)
             STATE(work) |= TANK_C;
             collision_init(task, &tank_shapes[6], COLLISION_OBJECT, 1, 3);
         }
+#else
+        if (work->scl.x < +TANK_B_SCALE) {
+            STATE(work) |= TANK_A;
+            collision_init(task, tank_shapes, COLLISION_OBJECT, 1, 2);
+        } else if (work->scl.x < TANK_C_SCALE) {
+            STATE(work) |= TANK_B;
+            collision_init(task, &tank_shapes[3], COLLISION_OBJECT, 1, 2);
+        } else {
+            STATE(work) |= TANK_C;
+            collision_init(task, &tank_shapes[6], COLLISION_OBJECT, 1, 3);
+        }
+#endif
         task->destructor = tank_destroy;
         work->ang.x = 0;
         task_create_child(TASK_WORK, tank_body_step, task);

@@ -55,6 +55,14 @@ inline uint32_t meshset_bytes(const sa_meshset &head)
 bool affine_inverse(const float *m, double *out);
 /* a times b. each is read with a last row of 0 0 0 1 */
 void affine_product(const double *a, const double *b, double *out);
+/* a lens's carry and turn, which each draw under another view's goes
+ * through: doubles, but floats on the PS2 and PSP, whose processors have
+ * no double. libgcc's took 3 ms of the EE's at Chaos 0 */
+#ifdef SA_SMALL
+using Carry = float;
+#else
+using Carry = double;
+#endif
 
 /* a picture between two the game drew adds at most one view for each slot
  * of World's lenses_. a row holds a slot for each view id. two rows are for
@@ -130,8 +138,8 @@ private:
         sa_view view;
         uint32_t home; /* the home carry and turn were made for, or NONE */
         bool same;
-        double carry[12];
-        double turn[9];
+        Carry carry[12];
+        Carry turn[9];
     };
     static constexpr uint32_t NONE = UINT32_MAX;
 
@@ -160,6 +168,8 @@ private:
     std::vector<Vertex> vertices_;
     std::vector<Batch> batches_;
     std::vector<BlendTriangle> blend_list_;
+    /* blend_list_'s indices in the order finish() draws them */
+    std::vector<uint32_t> blend_order_;
     float reach_ = 0.0F;
     std::vector<float> places_; /* 3 rows of 4 each */
     /* a draw's points as placed() places and lights them. these keep their

@@ -37,6 +37,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from regions import viewed  # noqa: E402
+
 # the shim's: their pools carry a sign test that lives on P1's addresses, or
 # they are drawing's
 SKIP = {
@@ -95,6 +98,9 @@ class Program:
         self.cases = {}  # label: the number a table of differences holds for it
         self.constants = set()  # the literals a MOVA of a constant points at
         self.reached = set()  # each function's label that the C written calls or takes the address of
+        # why FPSCR.SZ's state at a move couldn't be known as the C is
+        # written, a line for each function that left it unknown (sz_flow)
+        self.sz_unproven = []
 
     def function(self, label):
         """the C name of label's function, which write() defines: its
@@ -272,10 +278,13 @@ def fmove_with(unit, program, args, regs, size):
 
 def fmove(unit, program, op, args):
     """an FMOV by what FPSCR.SZ holds as it runs. DRn and XDn are 64 bits in the
-    name, and an FRn is 32 bits but for SZ, which FSCHG turns"""
+    name, and an FRn is 32 bits but for SZ, which FSCHG turns. where sz_flow
+    knows SZ at the move, SZ_STATE holds it, and SZ_AT gives it as a
+    constant once every function's flow is known (write())"""
     if any(DR.match(a) or XD.match(a) for a in args):
         return fmove_with(unit, program, args, pair, 8)
-    return (f'if (SZ) {{ {fmove_with(unit, program, args, pair, 8)} }} else '
+    test = 'SZ' if SZ_STATE[0] is None else f'SZ_AT({SZ_STATE[0]})'
+    return (f'if ({test}) {{ {fmove_with(unit, program, args, pair, 8)} }} else '
             f'{{ {fmove_with(unit, program, args, lambda name: (f"F.u[{fr(name)}]",), 4)} }}')
 
 
@@ -429,9 +438,9 @@ def instruction(unit, program, op, args):
     if op == 'FSRRA':
         return f'F.f[{fr(args[0])}] = sa_fsrra(F.f[{fr(args[0])}]);'
     if op == 'FCMP/GT':
-        return f'T = sa_fcmp_gt(F.f[{fr(args[1])}], F.f[{fr(args[0])}]);'
+        return f'T = sa_fcmp_gt_inline(F.f[{fr(args[1])}], F.f[{fr(args[0])}]);'
     if op == 'FCMP/EQ':
-        return f'T = sa_fcmp_eq(F.f[{fr(args[1])}], F.f[{fr(args[0])}]);'
+        return f'T = sa_fcmp_eq_inline(F.f[{fr(args[1])}], F.f[{fr(args[0])}]);'
     if op == 'FTRC':
         return f'FPUL = (uint32_t)sa_ftrc(F.f[{fr(args[0])}]);'
     if op == 'FLOAT':
@@ -577,15 +586,102 @@ def translate(unit, program, lines, wrappers, only=()):
             program.failed.append(f'{unit.name}: {name}: {e}')
 
 
+# FPSCR.SZ at the move being written, 0 or 1, or None where it isn't known
+SZ_STATE = [None]
+
+
+def sz_flow(flat, nxt):
+    """FPSCR.SZ before each of flat's lines, of a function that holds an
+    FSCHG, as it enters with SZ 0: a dict of each line's index, or a reason
+    it can't be known. SZ starts at 0 (sh4.h), and only FSCHG turns it: LDS
+    and STS move FPSCR without it, and no C writes it. so where each such
+    function gives SZ back as 0 at each call, jump to another function,
+    return and run into the next, every function enters with SZ 0, and one
+    with no FSCHG holds 0 throughout. a line two paths reach with two states,
+    or one this can't follow, leaves it unknown"""
+    labels = {l: k for k, (l, _, _) in enumerate(flat) if l}
+    states = {}
+    work = [(0, 0)]
+
+    def at(k, s):
+        if k in states:
+            if states[k] != s:
+                raise Unknown(f'SZ {states[k]} and {s} reach line {k}')
+            return False
+        states[k] = s
+        return True
+
+    def turned(k, s):
+        return s ^ 1 if k < len(flat) and flat[k][1] == 'FSCHG' else s
+
+    def must_be_clear(s, what):
+        if s != 0:
+            raise Unknown(f'SZ 1 at {what}')
+
+    while work:
+        i, s = work.pop()
+        if i >= len(flat):
+            if nxt:
+                must_be_clear(s, 'the run into the next function')
+            continue
+        if not at(i, s):
+            continue
+        label, op, args = flat[i]
+        if op is None:
+            work.append((i + 1, s))
+            continue
+        if op in ('BT', 'BF'):
+            work.append((i + 1, s))
+            if args[0].startswith('?'):
+                work.append((labels[args[0]], s))
+            else:
+                must_be_clear(s, f'the jump to {args[0]}')
+            continue
+        if op in ('BT/S', 'BF/S', 'BRA', 'BSR', 'JSR', 'JMP', 'RTS'):
+            j, named = slot_of(flat, i)
+            if j >= len(flat):
+                raise Unknown(f'no delay slot after its {op}')
+            if named:
+                raise Unknown(f'a label on the delay slot of a {op}')
+            at(j, s)
+            after = turned(j, s)
+            if op in ('BT/S', 'BF/S', 'BRA'):
+                if args[0].startswith('?'):
+                    work.append((labels[args[0]], after))
+                else:
+                    must_be_clear(after, f'the jump to {args[0]}')
+                if op != 'BRA':
+                    work.append((j + 1, after))
+            elif op in ('BSR', 'JSR'):
+                must_be_clear(after, f'the call of its {op}')
+                work.append((j + 1, 0))
+            else:
+                must_be_clear(after, f'its {op}')
+            continue
+        if op in ('BRAF', 'BSRF'):
+            raise Unknown(f'a {op}, whose places this doesn\'t follow')
+        work.append((i + 1, turned(i, s)))
+    return states
+
+
 def emit_function(unit, program, name, body, nxt):
     """a function's C, each instruction a statement, a delay slot first"""
     out = []
     known = {}  # a register's symbol, as MOV.L #symbol last set it
     # a line that holds neither a label nor an instruction is none of the function's
     flat = [(l, o, a) for l, o, a in body if (l or o) and (o is None or not o.startswith('.'))]
+    # SZ before each line: 0 throughout with no FSCHG, else sz_flow's
+    states = None
+    if any(o == 'FSCHG' for _, o, _ in flat):
+        try:
+            states = sz_flow(flat, nxt)
+        except Unknown as e:
+            program.sz_unproven.append(f'{unit.name}: {name}: {e}')
+            states = {}
     i = 0
     while i < len(flat):
         label, op, args = flat[i]
+        SZ_STATE[0] = 0 if states is None else states.get(i)
         if label and label.startswith('?'):
             out.append(f'L_{c_name(label)}:;')
             known = {}
@@ -694,6 +790,8 @@ def delay(unit, program, flat, i, known):
         raise Unknown(f'no delay slot after its {flat[i][1]}')
     _, op, args = flat[j]
     track(unit, op, args, known)
+    # the slot runs with SZ as the branch found it, which sz_flow gave the
+    # branch's line; a slot's state is the same
     return instruction(unit, program, op, args)
 
 
@@ -758,7 +856,7 @@ def src_wrappers(text):
 
 def read_src(source, program):
     path, _, only = source.partition(':')
-    text = Path(path).read_text(errors='replace')
+    text = viewed(path, errors='replace')
     unit = Unit(re.sub(r'\W', '_', Path(path).stem))
     translate(unit, program, split_units(text), src_wrappers(text), {f'_{name}' for name in only.split(',') if name})
 
@@ -775,7 +873,7 @@ def inline_bodies(text):
 
 
 def read_inline(path, program):
-    for name, sig, assembly in inline_bodies(Path(path).read_text(errors='replace')):
+    for name, sig, assembly in inline_bodies(viewed(path, errors='replace')):
         sm = re.search(r'([\w\s\*]*?[\s\*])' + name + r'\s*\((.*)\)', sig, re.S)
         wrapper = parse_signature(sm[1], sm[2]) if sm else None
         translate(Unit(name), program, split_units(assembly), {'_' + name: wrapper})
@@ -838,6 +936,14 @@ def write(path, program):
     hosts = sorted(program.reached - set(program.functions))
     program.externs.update(host_name(name) for name in hosts)
     out = ['/* written by engine/tools/asm2c.py: SH-4 assembly as C, a line an instruction */', '#include "sh4.h"', '']
+    # FPSCR.SZ at a move whose state sz_flow knew: that state, where each
+    # function that turns SZ gave it back as 0 wherever it leaves (sz_flow),
+    # else what SZ holds as it runs
+    if program.sz_unproven:
+        out += ['/* SZ as it runs at every move: these leave SZ unknown', *(f' * {why}' for why in program.sz_unproven),
+                ' */', '#define SZ_AT(state) SZ', '']
+    else:
+        out += ['#define SZ_AT(state) (state)', '']
     for _, array, parts in program.tables:
         size = sum(part[0] for part in parts)
         out.append(f'static unsigned char {array}[{(size + 7) & ~7}] __attribute__((aligned(32)));')
@@ -912,7 +1018,7 @@ def prescan(source, program):
     """see a source's functions, and number its BRAF tables, before its code
     names them: each text as its translation reads it, so a label has one
     scope in both"""
-    text = Path(source).read_text(errors='replace')
+    text = viewed(source, errors='replace')
     for text in [text] if '.src' in source else [assembly for _, _, assembly in inline_bodies(text)]:
         text = scoped(text)
         program.code.update(m[1] for m in re.finditer(r'^(_\w+):', text, re.M))

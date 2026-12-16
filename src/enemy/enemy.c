@@ -20,6 +20,13 @@
 #include "object/models.h"
 #include "player/lockon.h"
 #include "player/player.h"
+#if REGION <= REGION_JAPAN
+#ifdef NONMATCHING
+#include "system/frame.h"
+#endif
+#else
+#include "system/frame.h"
+#endif
 #include "system/task.h"
 #include "system/texture.h"
 #include "system/util.h"
@@ -203,11 +210,31 @@ static void enemy_collide_ground(struct task_work *work,
             record->flags &= ~ENEMY_NO_LEDGE;
         }
     }
+#if REGION <= REGION_JAPAN
     if (!(record->flags & ENEMY_SHADOW)) {
         return;
     }
+#else
+    if (!(record->flags & ENEMY_SHADOW) || frame_step != 0) {
+        return;
+    }
+#endif
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+    /* the divisor lies at 1 or more. so SH4ZAM's shz_invf_fsrra, FSRRA of
+     * its square, gives its reciprocal, within 2^-20 of 1 / divisor. the
+     * width sizes the shadow's draw alone */
+    width =
+        record->shadow_size *
+        shz_invf_fsrra(1.0F + (0.03F * _builtin_fabsf(bottom - floor->level)));
+#else
     width = record->shadow_size /
             (1.0F + (0.03F * _builtin_fabsf(bottom - floor->level)));
+#endif
+#else
+    width = record->shadow_size /
+            (1.0F + (0.03F * _builtin_fabsf(bottom - floor->level)));
+#endif
     length = record->shadow_size * record->shadow_ratio;
     texture_set_regular();
     draw_set_material(-0.05F, 0.0F, 0.0F, 0.0F);
@@ -522,7 +549,19 @@ static void enemy_piece_draw(struct task_work *work)
     NJS_MODEL *model = VARS(work)->model;
     NJS_POINT3 *center = &model->center;
 
+#ifdef NONMATCHING
+    /* a piece has no callback, so the pass of a split frame, a frame of
+     * play shown as two pictures, replays step 0's draw of it for the
+     * second. step 1 draws it for that picture where port.h's FRAME_DRAWS
+     * says. where it says not, the pass replays step 0's draw */
+    if (!FRAME_DRAWS()) {
+        return;
+    }
+    present_untimed(TRUE);
+    if (draw_in_view_any_step(work->pos.x, work->pos.y, work->pos.z, 10.0F)) {
+#else
     if (draw_in_view(work->pos.x, work->pos.y, work->pos.z, 10.0F)) {
+#endif
         njSetTexture(VARS(work)->texlist);
         njPushMatrix(NULL);
         njTranslateV(NULL, &work->pos);
@@ -533,8 +572,19 @@ static void enemy_piece_draw(struct task_work *work)
         draw_model(model);
         njPopMatrix(1);
     }
+#ifdef NONMATCHING
+    present_untimed(FALSE);
+#endif
 }
 
+#if REGION > REGION_JAPAN
+/* the task's draw of a piece */
+static void enemy_piece_task_draw(struct task *task)
+{
+    enemy_piece_draw(task->work);
+}
+
+#endif
 static void enemy_debris_draw(struct task_work *work)
 {
     NJS_MODEL *model = VARS(work)->model;
@@ -543,7 +593,17 @@ static void enemy_debris_draw(struct task_work *work)
      * the frame, the function runs 4 bytes short and 29 of 87 words differ */
     NJS_POINT3 *center = &model->center;
 
+#ifdef NONMATCHING
+    /* a bit of debris has no callback either, and step 1 draws it as
+     * enemy_piece_draw draws a piece */
+    if (!FRAME_DRAWS()) {
+        return;
+    }
+    present_untimed(TRUE);
+    if (draw_in_view_any_step(work->pos.x, work->pos.y, work->pos.z, 10.0F)) {
+#else
     if (draw_in_view(work->pos.x, work->pos.y, work->pos.z, 10.0F)) {
+#endif
         texture_set_regular();
         njPushMatrix(NULL);
         njTranslateV(NULL, &work->pos);
@@ -555,8 +615,19 @@ static void enemy_debris_draw(struct task_work *work)
         draw_model(model);
         njPopMatrix(1);
     }
+#ifdef NONMATCHING
+    present_untimed(FALSE);
+#endif
 }
 
+#if REGION > REGION_JAPAN
+/* the task's draw of a bit of debris */
+static void enemy_debris_task_draw(struct task *task)
+{
+    enemy_debris_draw(task->work);
+}
+
+#endif
 static void enemy_piece_dust(struct task_work *work)
 {
     struct particle *particle;
@@ -579,6 +650,9 @@ static void enemy_piece_step(struct task *task)
     switch (work->mode) {
     case PIECE_START:
         work->mode = PIECE_FALL;
+#if REGION > REGION_JAPAN
+        task->draw = enemy_piece_task_draw;
+#endif
         break;
     case PIECE_FALL:
         if (TASK_TIMER(work)++ >= PIECE_TIMER_END) {
@@ -616,6 +690,9 @@ static void enemy_debris_step(struct task *task)
     case PIECE_START:
         work->mode = PIECE_FALL;
         VARS(work)->model = &enemy_debris_model;
+#if REGION > REGION_JAPAN
+        task->draw = enemy_debris_task_draw;
+#endif
         break;
     case PIECE_FALL:
         if (TASK_TIMER(work)++ >= PIECE_TIMER_END) {

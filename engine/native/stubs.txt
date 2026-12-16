@@ -5,7 +5,8 @@
 # stub the game runs on is one a row here allows.
 #
 # A row is NAME KIND HOST REASON. HOST is linux or windows, the host whose
-# objects need the name, or * for both. KIND is one of:
+# objects need the name, or * for both. A psp row speaks for the PS2 too,
+# and a psp-alone row for the PSP alone (engine/tools/stubs.py). KIND is one of:
 #   function     a function that reports its first call and answers 0, where the PC needs none of
 #                what the console's does
 #   zeros        64 KB of zeros, where the PC needs no more
@@ -159,17 +160,31 @@ ps2_vu_open                          engine       ps2      room in the PS2's pic
 psp_draw_later_within                engine       ps2      a strip kept for the picture's end that its caller found within the raster's reach, sorted whole by its own depth
 ps2_vu_close                         engine       ps2      that batch's end, of the corners written, which goes to VU1
 ps2_vu_batch                         engine       ps2      a cached batch of a model's corners, which VIF1 reads from the caller's memory (engine/ps2/sa1/models.h)
+ps2_vu_set_open                      engine       ps2      a meshset's cached batches under one state and head, one draw of the picture's (engine/ps2/sa1/models.h)
+ps2_vu_set_batch                     engine       ps2      a batch of the open meshset's, which VIF1 reads from the caller's memory
+ps2_vu_set_close                     engine       ps2      the open meshset's batches' end
 ps2_vu_release                       engine       ps2      a cached batch's corners given up, freed once no command reads them
 ps2_vu_packed_bytes                  engine       ps2      the bytes of a cached batch's corners packed for VU1 (engine/ps2/gs.cpp)
 ps2_vu_pack                          engine       ps2      a cached batch's corners packed for VU1, with their own UNPACKs
 ps2_vu_packed_uv                     engine       ps2      a packed batch's u and v, which a scrolled meshset rewrites
 ps2_heap_room                        engine       ps2      the heap's room, which the model cache's look takes (engine/ps2/heap.cpp)
 ps2_heap_look                        engine       ps2      the heap's look once a picture: whether its reserve went, and the reserve again (engine/ps2/heap.cpp)
+ps2_texture_bytes                    engine       ps2      the bytes of the textures the GS holds in the heap, for the log of a mode's change (engine/ps2/gs.cpp)
+ps2_textures_list                    engine       ps2      the open texture files and their textures, for the log at the title (engine/ps2/textures.cpp)
+ps2_heap_callers                     engine       ps2      the heap's big blocks by who asked, for the log at the title (engine/ps2/heap.cpp)
+ps2_textures_held                    engine       ps2      the textures the GS holds, for the log at the title (engine/ps2/gs.cpp)
 ps2_heap_reserve                     engine       ps2      the heap's reserve against a request it can't meet, taken at the start (engine/ps2/heap.cpp)
+ps2_heap_lend                        engine       ps2      an area lent to the heap, the movie decoder's from the Dreamcast's work area (engine/ps2/heap.cpp)
+ps2_heap_lending                     engine       ps2      whether the game thread's requests take from the lent area (engine/ps2/heap.cpp)
+ps2_heap_lend_end                    engine       ps2      the lent area given back, with the most of it used (engine/ps2/heap.cpp)
+ps2_usb_open                         engine       ps2      the drives' drivers, USB, MX4SIO and MMCE, for a program started from one (engine/ps2/usb.cpp)
+ps2_play_stop                        engine       ps2      the sound and the pads stopped, as OPL's in-game reset leaves for the browser (engine/ps2/window.cpp)
 ps2_vu_batch_later                   engine       ps2      a cached batch that blends, which waits for the picture's sort of the blends
 ps2_vu_palette                       engine       ps2      the palette a model's batches light by, which goes to VU1's memory
 ps2_textures_begin                   engine       ps2      the start of a load's textures, whose TIM2 files stay open till its end (engine/ps2/textures.cpp)
 ps2_textures_end                     engine       ps2      that load's end, which closes its files unless they stay resident
+ps2_textures_quick                   engine       ps2      a movie's loads of its pictures, which wait on no draw of the GS's (engine/ps2/textures.cpp)
+ps2_textures_quiet                   engine       ps2      whether the load is a movie's picture's, whose textures the trace leaves out (engine/ps2/textures.cpp)
 psp_picture_drop                     engine       psp      a picture the game dropped, whose commands the raster ends unshown
 psp_texture_texels                   engine       psp      the raster's texture of texels the game made in memory
 psp_scene_begin                      engine       psp      the start of a picture in the PSP's scene, which takes the adapter's sprites and runs of triangles as a host's records would (engine/psp/direct.cpp)
@@ -186,5 +201,7 @@ psp_draw_yield                       engine       psp      the raster's word tha
 psp_draw_report                      engine       psp      the most a picture's commands and the textures took, for the run's last words (engine/psp/main.c)
 psp_sound_report                     engine       psp      how long the sound's render took, for the run's last words
 psp_texture_load                     engine       psp      the raster's texture of one of the disc's, read by the index of the disc's textures (engine/psp/textures.cpp)
+psp_texture_chunk                    engine       psp-alone the PSP's alone: the raster's texture of a PVRT chunk a PVM holds as the game loads it (engine/psp/textures.cpp)
 psp_texture_free                     engine       psp      that texture's end, as the game releases its record of texture memory
+psp_texture_free_later               engine       psp      the same at the open picture's end, for a texture of the game's own texels, which the picture's draws still name
 psp_texture_cuts                     engine       psp      whether that texture's texels are each clear or solid, which a material that blends it needs no order for

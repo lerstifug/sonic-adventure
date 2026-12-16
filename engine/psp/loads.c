@@ -13,11 +13,15 @@
 #include <pspkernel.h>
 #endif
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
 #include "names.h"
 #include "native.h"
+#ifdef _EE
+#include "pack.h"
+#endif
 #include "psp.h"
 
 void port_stop(const char *what, const char *name, uint32_t number)
@@ -81,46 +85,46 @@ void native_file_placed(const char *name, void *at, uint32_t bytes)
     }
 }
 
-void native_program_read(const char *file)
+/* the folder the programs lie in: the PS2's run from host: whose disc is a
+ * drive's reads the build's own from the host (engine/ps2/main.c) */
+const char *native_program_folder = "programs/";
+
+/* where the program of head goes, its image and its bss within the console's
+ * memory, or a stop: file names it */
+static char *program_place(const struct program_head *head, const char *file)
 {
-    char path[96] = "programs/";
-    struct program_head head;
-    size_t at = strlen(path);
-    const char *dot = strrchr(file, '.');
-    size_t stem = dot ? (size_t)(dot - file) : strlen(file);
-    FILE *program;
     char *image;
 
-    for (size_t i = 0; i < stem && at + 5 < sizeof path; i++) {
-        path[at++] = (char)toupper((unsigned char)file[i]);
-    }
-    strcpy(path + at, ".BIN");
-    if (!(program = native_buffered(fopen(path, "rb")))) {
-        return;
-    }
-    if (native_trace) {
-        fprintf(stderr, "sa1: program %s, at vsync %lu\n", path, native_vsyncs);
-    }
-    if (fread(&head, sizeof head, 1, program) != 1 ||
-        head.magic != PROGRAM_MAGIC) {
+    if (head->magic != PROGRAM_MAGIC) {
         port_stop("PROGRAM", file, 0);
+    }
+    /* a program of another link calls and writes other places (names.h) */
+    if (head->mark != psp_build_mark) {
+        fprintf(stderr, "sa1: %s is another build's, mark %08x, not %08x\n", file,
+                (unsigned)head->mark, (unsigned)psp_build_mark);
+        fprintf(stderr, "sa1: copy SONICADV.ELF, names.bin and SA1PROG.PAK from one build\n");
+        port_stop("BUILD", file, head->mark);
     }
     /* the link placed the program for a base, and its words hold addresses
      * of the program's own beside it */
-    if (head.base != psp_base()) {
+    if (head->base != psp_base()) {
         port_stop("BASE", file, psp_base());
     }
-    image = (char *)(uintptr_t)head.origin;
-    if (image < console_ram || head.image_bytes > CONSOLE_RAM_SIZE ||
-        head.bss_bytes > CONSOLE_RAM_SIZE - head.image_bytes ||
+    image = (char *)(uintptr_t)head->origin;
+    if (image < console_ram || head->image_bytes > CONSOLE_RAM_SIZE ||
+        head->bss_bytes > CONSOLE_RAM_SIZE - head->image_bytes ||
         (size_t)(image - console_ram) >
-            CONSOLE_RAM_SIZE - head.image_bytes - head.bss_bytes) {
-        port_stop("PLACE", file, head.origin);
+            CONSOLE_RAM_SIZE - head->image_bytes - head->bss_bytes) {
+        port_stop("PLACE", file, head->origin);
     }
-    if (fread(image, 1, head.image_bytes, program) != head.image_bytes) {
-        port_stop("READ", file, head.image_bytes);
-    }
-    memset(image + head.image_bytes, 0, head.bss_bytes);
+    return image;
+}
+
+/* the program's image is in place: its bss cleared, the caches made to hold
+ * it, and its names read from names */
+static void program_placed(const struct program_head *head, char *image, FILE *names)
+{
+    memset(image + head->image_bytes, 0, head->bss_bytes);
     /* the image holds code, and the last program's lay at the same
      * addresses: the processor's data cache may still hold some of the new
      * bytes, and its instruction cache the last program's code. the new
@@ -134,8 +138,133 @@ void native_program_read(const char *file)
     sceKernelDcacheWritebackAll();
     sceKernelIcacheInvalidateAll();
 #endif
-    psp_names_forget(head.origin,
-                     head.origin + head.image_bytes + head.bss_bytes);
-    psp_names_read(program, head.base, 0);
+    psp_names_forget(head->origin,
+                     head->origin + head->image_bytes + head->bss_bytes);
+    if (names) {
+        psp_names_read(names, head->base, 0);
+    }
+}
+
+#ifdef _EE
+/* a program from the programs' pack, decoded as it streams: its head, then
+ * its image into its place, then its names (engine/ps2/pack.c) */
+struct taking {
+    struct program_head head;
+    const char *file;
+    char *image;
+    uint32_t got;
+    uint8_t *names;
+    uint32_t names_bytes, names_room;
+};
+
+static int take_program(void *with, const uint8_t *bytes, uint32_t count)
+{
+    struct taking *t = with;
+
+    while (count > 0) {
+        uint32_t n;
+
+        if (t->got < sizeof t->head) {
+            n = (uint32_t)sizeof t->head - t->got;
+            n = n < count ? n : count;
+            memcpy((uint8_t *)&t->head + t->got, bytes, n);
+            if (t->got + n == sizeof t->head) {
+                t->image = program_place(&t->head, t->file);
+            }
+        } else if (t->got < sizeof t->head + t->head.image_bytes) {
+            n = (uint32_t)sizeof t->head + t->head.image_bytes - t->got;
+            n = n < count ? n : count;
+            memcpy(t->image + (t->got - sizeof t->head), bytes, n);
+        } else {
+            n = count;
+            if (t->names_bytes + n > t->names_room) {
+                uint32_t room = (t->names_bytes + n) * 2;
+                uint8_t *more = realloc(t->names, room);
+
+                if (!more) {
+                    return -1;
+                }
+                t->names = more;
+                t->names_room = room;
+            }
+            memcpy(t->names + t->names_bytes, bytes, n);
+            t->names_bytes += n;
+        }
+        t->got += n;
+        bytes += n;
+        count -= n;
+    }
+    return 0;
+}
+
+static int program_from_pack(const char *path)
+{
+    const struct pack_entry *e = ps2_pack_find(PACK_PROGRAMS, path);
+    struct taking t = {{0, 0, 0, 0, 0, 0}, path, NULL, 0, NULL, 0, 0};
+    FILE *names = NULL;
+
+    if (!e) {
+        return 0;
+    }
+    if (native_trace) {
+        fprintf(stderr, "sa1: program %s from its pack, at vsync %lu\n", path, native_vsyncs);
+    }
+    if (ps2_pack_stream(PACK_PROGRAMS, e, take_program, &t) != 0 || !t.image ||
+        t.got < sizeof t.head + t.head.image_bytes) {
+        port_stop("READ", path, t.got);
+    }
+    if (t.names_bytes > 0) {
+        names = fmemopen(t.names, t.names_bytes, "rb");
+    }
+    program_placed(&t.head, t.image, names);
+    if (names) {
+        fclose(names);
+    }
+    free(t.names);
+    return 1;
+}
+#endif
+
+void native_program_read(const char *file)
+{
+    char path[96];
+    struct program_head head;
+    size_t at;
+    const char *dot = strrchr(file, '.');
+    size_t stem = dot ? (size_t)(dot - file) : strlen(file);
+    FILE *program;
+    char *image;
+
+#ifdef _EE
+    snprintf(path, sizeof path, "PROGRAMS/");
+    at = strlen(path);
+    for (size_t i = 0; i < stem && at + 5 < sizeof path; i++) {
+        path[at++] = (char)toupper((unsigned char)file[i]);
+    }
+    strcpy(path + at, ".BIN");
+    if (program_from_pack(path)) {
+        return;
+    }
+#endif
+    snprintf(path, sizeof path, "%s", native_program_folder);
+    at = strlen(path);
+    for (size_t i = 0; i < stem && at + 5 < sizeof path; i++) {
+        path[at++] = (char)toupper((unsigned char)file[i]);
+    }
+    strcpy(path + at, ".BIN");
+    if (!(program = native_buffered(fopen(path, "rb")))) {
+        return;
+    }
+    if (native_trace) {
+        fprintf(stderr, "sa1: program %s, at vsync %lu\n", path, native_vsyncs);
+    }
+    if (fread(&head, sizeof head, 1, program) != 1) {
+        port_stop("PROGRAM", file, 0);
+    }
+    image = program_place(&head, file);
+    if (fread(image, 1, head.image_bytes, program) != head.image_bytes) {
+        port_stop("READ", file, head.image_bytes);
+    }
+    program_placed(&head, image, program);
     fclose(program);
 }

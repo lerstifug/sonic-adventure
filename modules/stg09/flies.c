@@ -10,6 +10,9 @@
 #include "draw/draw.h"
 #include "draw/model.h"
 #include "draw/tree.h"
+#ifdef NONMATCHING
+#include "hud/hud.h"
+#endif
 #include "object/placement.h"
 #include "player/player.h"
 #include "stg09/casino.h"
@@ -77,6 +80,40 @@ struct flies_vars {
 };
 
 #define VARS(work) ((struct flies_vars *)&(work)->vars)
+#ifdef NONMATCHING
+
+/* the found store, the port's own: each fly's place and heading as a box's
+ * run found them on a frame's first step, ahead of its move. that frame's
+ * first picture drew the fly so, and the second picture's pass draws each
+ * one halfway between them and where the frame left it. the store lies
+ * outside the flies' records, which the heap holds as shipped.
+ * FOUND_FLIES holds every fly act 1 places, 1,420 in 12 boxes, and
+ * FOUND_BOXES a slot for each box. a box that finds no room draws as the
+ * frame left it */
+#define FOUND_FLIES 1420
+#define FOUND_BOXES 12
+struct found_fly {
+    NJS_POINT3 pos;
+    Sint16 heading;
+};
+/* a box's slot: its flies, from first, in the order run moves them */
+struct found_box {
+    const struct task *task;
+    Uint16 first;
+    Uint16 count;
+};
+static struct found_fly found_flies[FOUND_FLIES];
+static struct found_box found_boxes[FOUND_BOXES];
+/* the frame the store holds, as play_time_get gave it, and the flies and
+ * slots it holds. they lie in data, which the overlay's file holds. the
+ * arrays lie in bss, which nothing zeroes in this overlay, and the store
+ * reads only where it wrote them */
+static struct {
+    int frame;
+    Uint16 flies;
+    Uint16 boxes;
+} found_held LINKED_LAST_DATA(flies_found_held);
+#endif
 
 /* the scale of a fly's sprite across and up */
 static Float flies_width = 0.2F;
@@ -88,6 +125,59 @@ static NJS_TEXANIM flies_frames[FLY_FRAMES] = {
 static void flies_destroy(struct task *task);
 static void flies_run(struct task *task);
 static void flies_draw(struct task *task);
+#ifdef NONMATCHING
+
+/* room in the found store for count flies of task's, which run calls on a
+ * frame's first step ahead of its move, at either rate. the store starts
+ * over at a frame's first call. where no room is left it returns NULL, and
+ * voids any slot task holds still, so that the pass draws task's flies as
+ * the frame left them */
+static struct found_fly *flies_claim(const struct task *task, int count)
+{
+    struct found_box *box;
+    int frame = play_time_get();
+    int i;
+
+    if (found_held.frame != frame) {
+        found_held.frame = frame;
+        found_held.flies = 0;
+        found_held.boxes = 0;
+    }
+    if (found_held.boxes < FOUND_BOXES &&
+        count <= FOUND_FLIES - found_held.flies) {
+        box = &found_boxes[found_held.boxes++];
+        box->task = task;
+        box->first = found_held.flies;
+        box->count = count;
+        found_held.flies += count;
+        return &found_flies[box->first];
+    }
+    for (i = 0; i < found_held.boxes; i++) {
+        if (found_boxes[i].task == task) {
+            found_boxes[i].task = NULL;
+        }
+    }
+    return NULL;
+}
+
+/* task's slot in the found store this frame, or NULL. the pass calls
+ * task's draw only where its run drew on the frame's first step, and that
+ * run claimed the slot, so a slot found is the frame's own */
+static const struct found_box *flies_found(const struct task *task)
+{
+    int i;
+
+    if (found_held.frame != play_time_get()) {
+        return NULL;
+    }
+    for (i = found_held.boxes; i-- > 0;) {
+        if (found_boxes[i].task == task) {
+            return &found_boxes[i];
+        }
+    }
+    return NULL;
+}
+#endif
 
 /* draw the box for the set editor, in faint green. half is half its size on
  * each axis */
@@ -190,6 +280,7 @@ static void flies_destroy(struct task *task)
  * number of active flies after it. a fly whose timer is out decides on its
  * speed when its schedule is a multiple of 8. a moving fly aims its heading
  * along its speed when its schedule is a multiple of 4 */
+#if REGION <= REGION_JAPAN
 static void flies_run(struct task *task)
 {
     struct task_work *work = task->work;
@@ -235,6 +326,12 @@ static void flies_run(struct task *task)
     Float wall_x;
     Float wall_y;
     Float wall_z;
+#ifdef NONMATCHING
+    struct found_fly *found;
+#ifdef DREAMCAST
+    shz_sincos_t camera_turn;
+#endif
+#endif
 
     if (placement_try_leave_by(task, RANGE)) {
         return;
@@ -333,10 +430,26 @@ static void flies_run(struct task *task)
             }
         }
         fly = VARS(work)->flies;
+#ifdef NONMATCHING
+        found = flies_claim(task, count);
+#ifdef DREAMCAST
+        /* the camera's sine and cosine, for each fly's heading. nothing the
+         * loop calls moves the camera, so one FSCA here gives the bits the
+         * shipped njCos and njSin give in the loop, two FSCAs a fly */
+        camera_turn = zam_fsca(camera_work->ang.y);
+#endif
+#endif
         for (; count--; ++fly) {
             int schedule = TASK_TIMER(work) + count;
             Sint16 timer = fly->timer - 1;
 
+#ifdef NONMATCHING
+            if (found != NULL) {
+                found->pos = fly->pos;
+                found->heading = fly->heading;
+                found++;
+            }
+#endif
             if (timer <= 0) {
                 timer = 0;
             }
@@ -533,11 +646,27 @@ static void flies_run(struct task *task)
                 }
             }
             if (heading_squared > 0.0F && !(schedule & 3)) {
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+                fly->target_heading =
+                    (Angle)(atan2f(vy, (vx * camera_turn.cos) +
+                                           (vz * camera_turn.sin)) *
+                            ANGLE_PER_RADIAN) +
+                    0x4000;
+#else
                 fly->target_heading =
                     (Angle)(atan2f(vy, (vx * njCos(camera_work->ang.y)) +
                                            (vz * njSin(camera_work->ang.y))) *
                             ANGLE_PER_RADIAN) +
                     0x4000;
+#endif
+#else
+                fly->target_heading =
+                    (Angle)(atan2f(vy, (vx * njCos(camera_work->ang.y)) +
+                                           (vz * njSin(camera_work->ang.y))) *
+                            ANGLE_PER_RADIAN) +
+                    0x4000;
+#endif
             }
             /* turn the heading half of the way to its target, the short way
              * round */
@@ -573,6 +702,446 @@ static void flies_run(struct task *task)
         }
     }
 }
+#else
+static void flies_run(struct task *task)
+{
+    struct task_work *work = task->work;
+    Float x;
+    Float y;
+    Float z;
+    Float vx;
+    Float vy;
+    Float vz;
+    Float dx;
+    Float dy;
+    Float dz;
+    Float *position;
+    Float *velocity;
+    Float px;
+    Float py;
+    Float pz;
+    Float nx;
+    Float ny;
+    Float nz;
+    Float player_squared;
+    Float camera_squared;
+    Float origin_squared;
+    Float factor;
+    Float speed_squared;
+    Float far_squared;
+    Float heading_squared;
+    struct flies_vars *vars;
+    Float distance;
+    struct task_work *player;
+    Float share;
+    /* @hack redundant: 12 bytes of frame that no code reads, of a type
+     * unknown, declared as a Uint8[12]. the image's ADD #-124,R15 reserves
+     * them (0x0c91d2d8); without them, the frame is 12 bytes smaller and 3 of
+     * 940 words differ */
+    Uint8 unused[12];
+    int count;
+    struct fly *fly;
+    Float player_x;
+    Float player_y;
+    Float player_z;
+    Float camera_x;
+    Float camera_y;
+    Float camera_z;
+    Float wall_x;
+    Float wall_y;
+    Float wall_z;
+#ifdef NONMATCHING
+    struct found_fly *found;
+#ifdef DREAMCAST
+    shz_sincos_t camera_turn;
+#endif
+#endif
+
+    if (placement_try_leave_by(task, RANGE)) {
+        return;
+    }
+    if (placement_editing(task)) {
+        njPrintC(EDITOR_LABEL_RIGHT(EDITOR_ROW_ANG_Z), TEXT_1);
+        njPrintD(NJM_LOCATION(24, EDITOR_ROW_ANG_Z), (Uint8)work->ang.z, 4);
+        njPrintC(EDITOR_LABEL_RIGHT(EDITOR_ROW_SCL_X), TEXT_2);
+        njPrintC(EDITOR_LABEL_RIGHT(EDITOR_ROW_SCL_Y), TEXT_3);
+        njPrintC(EDITOR_LABEL_RIGHT(EDITOR_ROW_SCL_Z), TEXT_4);
+        njPushMatrix(NULL);
+        njTranslateV(NULL, &work->pos);
+        TURN(njRotateY, work->ang.y);
+        flies_draw_box(&work->scl);
+        njPopMatrix(1);
+        return;
+    }
+    if (!draw_in_view(work->pos.x, work->pos.y, work->pos.z,
+                      njScalor(&work->scl) + 16.0F)) {
+        return;
+    }
+    if (frame_step) {
+        return;
+    }
+    distance = njDistanceP2P(&camera_work->pos, &work->pos);
+    if (distance > VARS(work)->extent + ALL_ACTIVE) {
+        /* @bug logic: NONE_ACTIVE is 400 squared, but distance, from
+         * njDistanceP2P, isn't squared. the share then falls only 1 / 159900
+         * a unit */
+        share = (VARS(work)->extent - distance + NONE_ACTIVE) /
+                ((VARS(work)->extent + NONE_ACTIVE) -
+                 (VARS(work)->extent + ALL_ACTIVE));
+        if (share < 0.0F) {
+            share = 0.0F;
+        }
+        /* @hack spelling: the vars through a local pointer, set here and in the
+         * else, which keeps camera_work's address in R3 and njDistanceP2P's
+         * in R2 (0x0c91d3a0 to 0x0c91d3aa). through VARS(work), flies_run
+         * runs 68 bytes short and 167 of 940 words differ */
+        vars = VARS(work);
+        /* the active count is the share times the count, rounded down. so
+         * just past ALL_ACTIVE, where the share is below 1, one fly drops
+         * out */
+        share = vars->count * share;
+        vars->active = (int)share;
+    } else {
+        vars = VARS(work);
+        vars->active = vars->count;
+    }
+    flies_draw(task);
+    if (VARS(work)->active > 0) {
+        count = VARS(work)->active;
+        player = player_work[0];
+        /* @bug logic: player 0's and the camera's offsets from the box's
+         * center take no turn (the FSUBs at 0x0c91ecd4 to 0x0c91ed12),
+         * though a fly's position is in the box's turned axes. in a box that
+         * ang.y turns, the flies take each offset as turned with the box. a
+         * fly flees player 0 and the camera, and measures the camera's
+         * distance, from where each would stand if it turned with the box */
+        player_x = player->pos.x - work->pos.x;
+        player_y = player->pos.y - work->pos.y;
+        player_z = player->pos.z - work->pos.z;
+        camera_x = camera_work->pos.x - work->pos.x;
+        camera_y = camera_work->pos.y - work->pos.y;
+        camera_z = camera_work->pos.z - work->pos.z;
+        /* @hack redundant: camera_z copied to itself. it keeps camera_x at
+         * sp+68 (0x0c91d446), and wall_y and wall_z at sp+92 and sp+88
+         * (0x0c91d472 to 0x0c91d570). without it, 62 of 940 words differ */
+        /* NOLINTNEXTLINE(clang-diagnostic-self-assign) */
+        camera_z = camera_z;
+        wall_x = work->scl.x;
+        wall_y = work->scl.y;
+        wall_z = work->scl.z;
+        /* @hack redundant: a test of wall_x that never runs. it puts the
+         * speed's cursor's MOV R13,R5 in the timer test's delay slot
+         * (0x0c91d534, 0x0c91d53a). without it, flies_run runs 32 bytes
+         * short and 66 of 940 words differ */
+        if (0) {
+            if (wall_x) {
+            }
+        }
+        /* @hack redundant: a test of the flags' low bits before fly is set,
+         * which never runs. it keeps x in FR7 and y in FR8 (0x0c91d540 to
+         * 0x0c91d550). without it, flies_run runs 32 bytes short and 53 of
+         * 940 words differ */
+        if (0U) {
+            if (fly->flags & 7) {
+            }
+        }
+        /* @hack redundant: a test of njSqrt's address that never runs. it
+         * loads the mask 7 ahead of rand's address (0x0c91d456, 0x0c91d458)
+         * and keeps the frame slots sp+4 to sp+36 as US's (0x0c91d5fa to
+         * 0x0c91d7a4). without it, 29 of 940 words differ */
+        if (0U) {
+            /* NOLINTNEXTLINE(clang-diagnostic-pointer-bool-conversion) */
+            if (njSqrt) {
+            }
+        }
+        fly = VARS(work)->flies;
+#ifdef NONMATCHING
+        found = flies_claim(task, count);
+#ifdef DREAMCAST
+        /* the camera's sine and cosine, for each fly's heading. nothing the
+         * loop calls moves the camera, so one FSCA here gives the bits the
+         * shipped njCos and njSin give in the loop, two FSCAs a fly */
+        camera_turn = zam_fsca(camera_work->ang.y);
+#endif
+#endif
+        for (; count--; ++fly) {
+            int schedule = TASK_TIMER(work) + count;
+            Sint16 timer = fly->timer - 1;
+
+#ifdef NONMATCHING
+            if (found != NULL) {
+                found->pos = fly->pos;
+                found->heading = fly->heading;
+                found++;
+            }
+#endif
+            if (timer <= 0) {
+                timer = 0;
+            }
+            /* @hack spelling: x loaded ahead of the speed, which puts the
+             * speed's cursor's MOV R13,R5 in the timer test's delay slot
+             * (0x0c91d534, 0x0c91d53a). with the speed first, 16 of 940 words
+             * differ */
+            position = VECTOR_FLOATS(&fly->pos);
+            velocity = VECTOR_FLOATS(&fly->speed);
+            x = *position++;
+            vx = *velocity++;
+            vy = *velocity++;
+            /* @hack redundant: a test of the schedule that never runs. it
+             * keeps the mask 7 in R8, njSqrt's address in R9 and the schedule
+             * in R10 (0x0c91d456 to 0x0c91d5de). without it, flies_run runs
+             * 32 bytes short and 59 of 940 words differ */
+            if (0U) {
+                if (schedule) {
+                }
+            }
+            vz = *velocity;
+            /* @hack redundant: vz copied to itself. it keeps ny at sp+16 and
+             * nz at sp+20 (0x0c91d6cc to 0x0c91d73c). without it, 7 of 940
+             * words differ */
+            /* NOLINTNEXTLINE(clang-diagnostic-self-assign) */
+            vz = vz;
+            x += vx;
+            y = *position++ + vy;
+            z = *position + vz;
+            /* a fly at or past a wall steps back, and its speed across the
+             * wall reverses */
+            if (!(wall_x > _builtin_fabsf(x))) {
+                x -= vx;
+                vx = -vx;
+            }
+            /* @hack redundant: tests of vz and y that never run. they keep x
+             * in FR7, y in FR8 and z in FR9 (0x0c91d540 to 0x0c91d56c).
+             * without the one of vz, 16 of 940 words differ; without the one
+             * of y, 20 */
+            if (0U) {
+                if (vz) {
+                }
+                if (y) {
+                }
+            }
+            if (!(wall_y > _builtin_fabsf(y))) {
+                y -= vy;
+                vy = -vy;
+            }
+            if (!(wall_z > _builtin_fabsf(z))) {
+                z -= vz;
+                vz = -vz;
+            }
+            vy = (vy + FLY_LIFT) * FLY_KEEP_Y;
+            vx *= FLY_KEEP;
+            vz *= FLY_KEEP;
+            *velocity = vz;
+            *--velocity = vy;
+            *--velocity = vx;
+            *position = z;
+            *--position = y;
+            *--position = x;
+            /* a far fly skips its decision, aim and turn when its schedule is
+             * a multiple of 8. otherwise the tests below take its schedule
+             * shifted right 3 */
+            if (fly->flags & FLY_FAR) {
+                position = VECTOR_FLOATS(&fly->pos);
+                dx = camera_x - *position++;
+                dy = camera_y - *position++;
+                dz = camera_z - *position;
+                if ((dx * dx) + (dy * dy) + (dz * dz) < CAMERA_NEAR) {
+                    fly->flags &= ~FLY_FAR;
+                } else if (!(schedule & 7)) {
+                    fly->timer = timer;
+                    continue;
+                } else {
+                    schedule >>= 3;
+                }
+            }
+            if (!(schedule & 7)) {
+                position = VECTOR_FLOATS(&fly->pos);
+                x = *position++;
+                y = *position++;
+                z = *position;
+                velocity = VECTOR_FLOATS(&fly->speed);
+                vx = *velocity++;
+                vy = *velocity++;
+                vz = *velocity;
+                if (!timer) {
+                    px = x - player_x;
+                    py = y - player_y;
+                    pz = z - player_z;
+                    player_squared = (px * px) + (py * py) + (pz * pz);
+                    /* @hack redundant: a store to z that never runs. it
+                     * keeps camera_x at sp+68 and camera_y at sp+80
+                     * (0x0c91d446, 0x0c91d452). without it, flies_run runs 32
+                     * bytes short and 102 of 940 words differ */
+                    if (0) {
+                        z = vz;
+                    }
+                    if (player_squared < FLEE_PLAYER) {
+                        timer = (Sint16)(rand() * (20.0F * RAND_SCALE));
+                        factor = 1.0F / njSqrt(player_squared);
+                        px *= factor;
+                        py *= factor;
+                        pz *= factor;
+                        vx = px;
+                        vy = py;
+                        vz = pz;
+                    } else {
+                        Float cx;
+                        Float cy;
+                        Float cz;
+
+                        nx = x - camera_x;
+                        ny = y - camera_y;
+                        nz = z - camera_z;
+                        camera_squared = (nx * nx) + (ny * ny) + (nz * nz);
+                        if (camera_squared < FLEE_CAMERA) {
+                            timer = (Sint16)(rand() * (20.0F * RAND_SCALE));
+                            /* @hack spelling: factor assigned inside the
+                             * first product. it keeps x in FR7 and y in FR8
+                             * (0x0c91d540 to 0x0c91d550), and px, py and pz
+                             * at sp+32, sp+28 and sp+24 (0x0c91d628 to
+                             * 0x0c91d644). assigned before it, 33 of 940
+                             * words differ */
+                            nx *= (factor = 1.0F / njSqrt(camera_squared));
+                            ny *= factor;
+                            nz *= factor;
+                            vx = nx;
+                            vy = ny;
+                            vz = nz;
+                        } else {
+                            speed_squared = (vx * vx) + (vy * vy) + (vz * vz);
+                            /* four times in five, a fly more than 1 from
+                             * the box's center gains speed away from it.
+                             * otherwise it gains speed in any direction */
+                            if (!(speed_squared >
+                                  WANDER_SPEED * WANDER_SPEED)) {
+                                timer = (Sint16)(rand() * (40.0F * RAND_SCALE));
+                                /* @hack spelling: origin_squared assigned
+                                 * inside the test. assigned before the if,
+                                 * camera_x, camera_y and the walls take other
+                                 * frame slots (0x0c91d43a to 0x0c91d47a), and
+                                 * 44 of 940 words differ */
+                                if ((origin_squared =
+                                         (x * x) + (y * y) + (z * z)) > 1.0F &&
+                                    !(rand() * RAND_SCALE > 0.8F)) {
+                                    factor = 1.0F / njSqrt(origin_squared);
+                                    vx += x * factor * rand() * RAND_SCALE;
+                                    vy += y * factor * rand() * RAND_SCALE;
+                                    vz += z * factor * rand() * RAND_SCALE;
+                                } else {
+                                    vx += ((rand() * RAND_SCALE) - 0.5F) * 2.0F;
+                                    vy += ((rand() * RAND_SCALE) - 0.5F) * 2.0F;
+                                    vz += ((rand() * RAND_SCALE) - 0.5F) * 2.0F;
+                                }
+                            } else {
+                                cx = x - camera_x;
+                                /* @hack spelling: cy set between cx and cz.
+                                 * set after camera_squared, the frame slots
+                                 * sp+40 and sp+48 trade (0x0c91d6c6 to
+                                 * 0x0c91d888), and 4 of 940 words differ */
+                                cy = y - camera_y;
+                                cz = z - camera_z;
+                                far_squared = (cx * cx) + (cy * cy) + (cz * cz);
+                                if (far_squared > CAMERA_NEAR) {
+                                    fly->flags |= FLY_FAR;
+                                }
+                            }
+                        }
+                    }
+                    /* one decision in 13 also nudges the speed at random */
+                    if (rand() * RAND_SCALE < 1.0F / 13.0F) {
+                        vx += ((rand() * RAND_SCALE) - 0.5F) * 0.16F;
+                        vy += ((rand() * RAND_SCALE) - 0.5F) * 0.08F;
+                        vz += ((rand() * RAND_SCALE) - 0.5F) * 0.16F;
+                    }
+                }
+                velocity = VECTOR_FLOATS(&fly->speed);
+                *velocity++ = vx;
+                *velocity++ = vy;
+                *velocity = vz;
+            }
+            velocity = VECTOR_FLOATS(&fly->speed);
+            vx = *velocity++;
+            vy = *velocity++;
+            vz = *velocity;
+            heading_squared = (vx * vx) + (vy * vy) + (vz * vz);
+            /* @hack redundant: heading_squared copied to itself. it keeps x
+             * in FR7 and y in FR8 (0x0c91d540 to 0x0c91d550), and px, py and
+             * pz at sp+32, sp+28 and sp+24 (0x0c91d628 to 0x0c91d644).
+             * without it, 26 of 940 words differ */
+            /* NOLINTNEXTLINE(clang-diagnostic-self-assign) */
+            heading_squared = heading_squared;
+            /* @hack redundant: heading_squared copied to itself again, in a
+             * block that never runs. it keeps the frame at 124 bytes
+             * (0x0c91d2d8, 0x0c91d34e). without it, the frame is 4 bytes
+             * larger and 104 of 940 words differ */
+            if (0) {
+                /* NOLINTNEXTLINE(clang-diagnostic-self-assign) */
+                heading_squared = heading_squared;
+            }
+            if (heading_squared > 0.0F) {
+                if (!(schedule & 3)) {
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+                    fly->target_heading =
+                        (Angle)(atan2f(vy, (vx * camera_turn.cos) +
+                                               (vz * camera_turn.sin)) *
+                                ANGLE_PER_RADIAN) +
+                        0x4000;
+#else
+                    /* @hack redundant: an empty block that never runs. it
+                     * puts njCos's address in R2 (0x0c91d930, 0x0c91d934).
+                     * without it, 2 of 940 words differ */
+                    if (0) {
+                    }
+                    fly->target_heading =
+                        (Angle)(atan2f(vy,
+                                       (vx * njCos(camera_work->ang.y)) +
+                                           (vz * njSin(camera_work->ang.y))) *
+                                ANGLE_PER_RADIAN) +
+                        0x4000;
+#endif
+#else
+                    fly->target_heading =
+                        (Angle)(atan2f(vy,
+                                       (vx * njCos(camera_work->ang.y)) +
+                                           (vz * njSin(camera_work->ang.y))) *
+                                ANGLE_PER_RADIAN) +
+                        0x4000;
+#endif
+                }
+            }
+            /* turn the heading half of the way to its target, the short way
+             * round */
+            /* @hack spelling: the turn in three statements. as one expression,
+             * camera_x and camera_y trade sp+68 and sp+80 (0x0c91d446,
+             * 0x0c91d452), flies_run runs 32 bytes short and 65 of 940 words
+             * differ */
+            {
+                Sint16 delta = fly->target_heading - fly->heading;
+                Float step = delta;
+                int turn;
+
+                step = step * 0.5F;
+                turn = (int)step;
+                fly->heading += turn;
+            }
+            fly->timer = timer;
+        }
+        /* @hack redundant: tests of nz and ny after the loop that never run.
+         * a use after the loop weighs half of one inside it, so ny and nz
+         * leave nx to pz's group of frame slots: nx, px, py and pz take
+         * sp+36 to sp+24 as US's (0x0c91d5fa to 0x0c91d644). without the
+         * one of nz, 32 of 940 words differ; without the one of ny, 34 */
+        if (0U) {
+            if (nz) {
+            }
+            if (ny) {
+            }
+        }
+    }
+    TASK_TIMER(work)++;
+}
+#endif
 
 /* draw the active flies on a frame's first step, each a sprite turned by
  * its heading. the sprites take flies_frames' two entries in turn, by
@@ -584,6 +1153,11 @@ static void flies_draw(struct task *task)
     struct fly *fly;
     int count;
     int frame;
+#ifdef NONMATCHING
+    const struct found_box *box;
+    const struct found_fly *found = NULL;
+    int halfway = 0;
+#endif
 
     /* @hack spelling: work set inside the test with a comma, which keeps task's
      * store at sp+0 (0x0c91f2d0), though nothing reads it. set before the if,
@@ -623,9 +1197,31 @@ static void flies_draw(struct task *task)
     TURN(njRotateY, work->ang.y);
     fly = VARS(work)->flies;
     frame = TASK_TIMER(work) & 1;
+#ifdef NONMATCHING
+    /* run moves the active flies after its call of this, on a frame's first
+     * step alone. so in the second picture's pass they stand as the frame
+     * left them, where the next first picture draws them too. the pass
+     * draws each fly the found store holds halfway between where run found
+     * it and where the frame left it, its heading by half its 16-bit
+     * change */
+    if (frame_redrawing && (box = flies_found(task)) != NULL) {
+        found = &found_flies[box->first];
+        halfway = box->count;
+    }
+#endif
     while (count--) {
         sprite.ang = fly->heading;
         sprite.p = fly->pos;
+#ifdef NONMATCHING
+        if (halfway-- > 0) {
+            sprite.ang =
+                found->heading + (Sint16)(fly->heading - found->heading) / 2;
+            sprite.p.x = (found->pos.x + fly->pos.x) * 0.5F;
+            sprite.p.y = (found->pos.y + fly->pos.y) * 0.5F;
+            sprite.p.z = (found->pos.z + fly->pos.z) * 0.5F;
+            found++;
+        }
+#endif
         njDrawSprite3D(&sprite, frame,
                        NJD_SPRITE_ANGLE | NJD_SPRITE_SCALE | NJD_SPRITE_ALPHA);
         ++fly;

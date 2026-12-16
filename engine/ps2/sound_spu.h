@@ -13,6 +13,7 @@
  * plays in the mixer, as before */
 #include "pspkernel.h"
 #include "spu.h"
+#include "../native/pack.h"
 #include "vab.h"
 
 #include <vector>
@@ -20,8 +21,8 @@
 /* the notes the SPU2's voices took, which the window's log tells: all,
  * those with a voice to the reverb, and the sum of the sending notes'
  * sends, in hundredths */
-extern "C" unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends;
-unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends;
+extern "C" unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends, ps2_spu_mixed, ps2_spu_cut;
+unsigned long ps2_spu_notes, ps2_spu_wet, ps2_spu_sends, ps2_spu_mixed, ps2_spu_cut;
 
 namespace pc {
 
@@ -93,18 +94,31 @@ void Sound::spu_forget(uint32_t from, uint32_t to)
 void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
 {
     spu_forget(address, address + bytes);
-    if (!programs || !ps2::spu_ready() || bytes < 0x30 || spu_region_count_ >= BANKS ||
-        memcmp(memory_ + address, "SMPB", 4) != 0) {
+    uint32_t held = bytes;
+    const uint8_t *bank = span(address, held);
+
+    if (!programs || !ps2::spu_ready() || bytes < 0x30 || held < bytes || spu_region_count_ >= BANKS ||
+        memcmp(bank, "SMPB", 4) != 0) {
         return;
     }
     uint32_t began = sceKernelGetSystemTimeLow();
-    uint32_t crc = ps2::vab_crc(memory_ + address, bytes);
+    uint32_t crc = ps2::vab_crc(bank, bytes);
     char path[40];
     ps2::VabHead head{};
 
     snprintf(path, sizeof path, "sound/%08x.vag", static_cast<unsigned>(crc));
-    FILE *in = fopen(path, "rb");
+    /* from the data's pack, or loose where it holds none (engine/ps2/pack.c):
+     * the buffer below takes its small reads a piece at a time */
+    FILE *in = ps2_pack_fopen(PACK_DATA, path);
 
+    in = in != nullptr ? in : fopen(path, "rb");
+    /* the head and the samples' table in small reads, and the samples in
+     * pieces, through a buffer of 64 KB: stdio's own of 1 KB read each
+     * piece a KB at a call to the IOP, which on an MMCE took a bank's 240
+     * KB 4.5 s (textures.cpp's tm2) */
+    if (in != nullptr) {
+        setvbuf(in, nullptr, _IOFBF, 64 * 1024);
+    }
     if (in == nullptr || fread(&head, sizeof head, 1, in) != 1 || head.magic != ps2::VAB_MAGIC ||
         spu_sample_count_ + head.samples > SPU_SAMPLES) {
         fprintf(stderr, "sa1: no VAG of a bank of %u bytes, %s: the mixer plays it\n", static_cast<unsigned>(bytes),
@@ -135,6 +149,7 @@ void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
         return;
     }
     uint32_t first = spu_sample_count_;
+    uint32_t tables = bytes; /* where the bank's first sample starts */
 
     for (uint32_t i = 0; i < head.samples; i++) {
         ps2::VabSample v;
@@ -152,8 +167,11 @@ void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
         s.loop_start = v.loop_start;
         s.loop_end = v.loop_end;
         s.spu = place + v.offset;
+        tables = v.start < tables ? v.start : tables;
     }
-    for (uint32_t done = 0; done < need;) {
+    uint32_t done = 0;
+
+    while (done < need) {
         uint32_t n = need - done < SPU_PIECE ? need - done : SPU_PIECE;
 
         if (fread(spu_piece, 1, n, in) != n) {
@@ -163,6 +181,12 @@ void Sound::spu_bank(uint32_t address, uint32_t bytes, bool programs)
         done += n;
     }
     fclose(in);
+    /* the samples all on the SPU2, the bank keeps only its tables, where
+     * they all lie before its first sample (Sound::memory_) */
+    if (done == need && tables < bytes && programs_whole(bank, tables)) {
+        hold_only(address, tables);
+        ps2_spu_cut += bytes - tables;
+    }
     spu_regions_[spu_region_count_++] = SpuRegion{address, address + bytes, place, need};
     spu_bytes_ += need;
     spu_converted_ += head.samples;
@@ -242,11 +266,13 @@ void Sound::spu_note(Voice &v)
         }
     }
     if (!found) {
+        ps2_spu_mixed++;
         return;
     }
     int slot = spu_free();
 
     if (slot < 0) {
+        ps2_spu_mixed++;
         return;
     }
     ps2_spu_notes++;
@@ -329,7 +355,12 @@ void Sound::spu_block(Voice &v, float gain, float pitch, uint32_t frames)
         }
         v.sent_pitch = p;
     }
-    uint64_t moved = static_cast<uint64_t>(static_cast<float>(v.step) * pitch * 65536.0F) * frames + v.part;
+    /* the step's 65536ths by the FPU's own conversion to a word: a float's
+     * to 64 bits is libgcc's, by doubles the EE has no unit for, for each
+     * voice each block. a step past 32768 samples a frame is none a voice
+     * takes */
+    uint32_t step = static_cast<uint32_t>(static_cast<int32_t>(static_cast<float>(v.step) * pitch * 65536.0F));
+    uint64_t moved = static_cast<uint64_t>(step) * frames + v.part;
 
     v.at += static_cast<uint32_t>(moved >> 16);
     v.part = static_cast<uint32_t>(moved & 0xffff);
@@ -352,8 +383,8 @@ void Sound::spu_reverb()
 {
     /* libsd's SD_EFFECT_MODE_STUDIO_1 to 3, and _HALL */
     static const uint32_t MODES[4] = {2, 3, 4, 5};
-    const uint8_t *fpb = memory_ + fx_programs_.address;
     uint32_t size = fx_programs_.bytes, mode = 0;
+    const uint8_t *fpb = span(fx_programs_.address, size);
     const uint8_t *table = size >= 20 && spu_program_ < read32(fpb + 12)
                                ? within(fpb, size, 0x10, spu_program_ + 1, 4)
                                : nullptr;

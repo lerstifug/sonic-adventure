@@ -6,31 +6,56 @@
 ; their own: each strip's first two corners draw nothing, by XYZF2's ADC bit,
 ; which the GS takes as XYZF3.
 ;
-; VU1's memory: qwords 0 to 63 hold the picture's fog table (strip.vsm's),
-; 64 to 319 the palette models.h's draws light by, and from 320 two buffers
-; of 352 qwords take turns (VIF's BASE and OFFSET). XTOP gives this batch's:
+; written by engine/tools/model_vsm.py, which schedules the corners' loops:
+; edit that, not what lies above the clip here. the clip, model_clip on, is
+; written by hand, and the script keeps it
 ;
-;   0       the fog's terms: density, fogged (0 or 1), 255 times one less
-;           fogged, 4
+; VU1's memory: qwords 0 to 63 hold the picture's fog table (strip.vsm's,
+; each step's fog in x and in w), 64 to 319 the palette models.h's draws
+; light by, and from 320 two buffers of 352 qwords take turns (VIF's BASE and
+; OFFSET). XTOP gives this batch's:
+;
+;   0       the fog's terms: 4 times the square root of its density, the
+;           table's steps' least and most, 4 and 63; then the light's z
+;           times 127.5
 ;   1       x: the corners' count, an integer; y: 1 where they come
 ;           packed, as the model cache keeps them (gs.cpp's ps2_vu_pack),
-;           else 0
-;   2-5     the model's matrix, Ninja's rows: a point is a row times it
-;   6       the screen's scale: focal x, focal y, the depth's most, and one
-;           less highlighted
-;   7       its bias: center x and y, as the GS's pixels place them; then
-;           the highlight's share of the palette's offset and of the
-;           corner's, each 0 or 1
-;   8       the color's scale for the GS: red, green, blue and alpha's
-;   9       1e30; the texture's scale, u and v of the stored sides over 255;
+;           else 0; w: 1 for an env map's, whose corners' u and v are each
+;           its normal's x and y turned to view space by the matrix, times
+;           127.5, plus 127.5, as the walk's, else 0
+;   2-5     the model's matrix, Ninja's rows: a point is a row times it. each
+;           row's w is its z, so a point's w in view space is its z
+;   6       the screen's scale: focal x, focal y, the depth's most; the
+;           light's x times 127.5
+;   7       its bias: center x and y, as the GS's pixels place them; 127.5;
+;           the light's y times 127.5
+;   8       the color's scale for the GS: red, green, blue and alpha's, alpha
+;           1 where the draw highlights
+;   9       the texture's scale, u and v of the stored sides over 255; 1e30;
 ;           2048, the ADC bit of XYZF2's fourth word over 16
-;   10      the light in the model's space: x, y, z, 0
-;   11      the palette's color's scale: red, green, blue, alpha
-;   12      what adds to it: red, green, blue, alpha, of 255
-;   13      127.5, 255, 1/65536, 1/256
-;   14      65536, 256, 0, 0
-;   15      the GIF tag of the strip: PRE, PRIM, PACKED, ST RGBAQ XYZF2
-;   16-     the corners, three qwords each: the point's x, y and z, and the
+;   10      the palette's first entry and last, 64 and 319; 256; 191.5, the
+;           first entry plus 127.5
+;   11      the scale of the palette entry's color: red, green, blue, alpha
+;           (0 where the draw highlights); an offset's pass takes 0 for the
+;           three
+;   12      what adds to it: red, green, blue, alpha, of 255 (alpha 0 where
+;           the draw highlights)
+;   13      the scale of the entry's offset: 0, 0, 0, and 1 where the draw
+;           highlights by it; an offset's pass takes the color's three
+;   14      the scale of the corner's own offset's most: 0, 0, 0, and 1
+;           where the draw highlights by it
+;   15      one over the reach's half width and half height, in a corner's
+;           pixels before the divide over its depth; the near plane's depth;
+;           twice it. a corner whose pixels lie past either, or nearer than
+;           the near plane, draws no triangle: CLIP tests each, and a triangle
+;           any of whose three corners it put outside takes the ADC bit, as a
+;           culled one does. in memory the clip keeps its return in x, and a
+;           pair's clips B's tests in y
+;   16      the GIF tag of a clipped triangle's fan: as the strip's, its
+;           PRIM a fan's and its count 0
+;   17      the GIF tag of the strip: PRE, PRIM, PACKED, ST RGBAQ XYZF2,
+;           which the corners after it follow as XGKICK sends them
+;   18-     the corners, three qwords each: the point's x, y and z, and the
 ;           corner's word; the normal's x, y and z, and the corner's own
 ;           offset's most of its three, of 255; the u and v, in the
 ;           texture's 255 to a side, and 0, 0. the word is 2 where the
@@ -39,232 +64,663 @@
 ;           0 never. packed, the normal and the offset's most, and the u
 ;           and v, come as whole numbers, the normal's three times 32767,
 ;           and the word in the third qword's w: the program first turns
-;           them to floats in place, and the word to the first qword's w
+;           them to floats in place, four corners at a time, and the word to
+;           the first qword's w
 ;
 ; each corner's three qwords become what the GS takes of it, in place: ST
-; with Q, RGBAQ and XYZF2, after the tag at 15. a corner reads all three
+; with Q, RGBAQ and XYZF2, after the tag at 17. a corner reads all three
 ; before it writes, so the strip needs no room of its own. RGBAQ takes the
 ; Q of the ST before it.
 ;
-; a palette entry is a qword: its color's red, green and blue as one whole
-; number, red times 65536 plus green times 256 plus blue, which a float
-; holds exactly; its offset's the same; its color's alpha; and its offset's
-; most of its three. a corner takes the entry its normal's dot with the
-; light picks, as the walk does (engine/psp/sa1/walk.h): 127.5 plus 127.5
-; times the dot, held to 0 to 255. its color is the entry's times the
-; scale, plus the add, times the GS's scale. a highlighted corner's alpha
-; is its offset's most, unscaled, which the GS's HIGHLIGHT2 adds to the
-; texel's three, as gs.cpp's send_packet gives it.
+; the corners go two at a time, A and B, their work interleaved so that
+; each result is ready, or near it, as the instruction that reads it
+; issues. a batch of an odd count takes a B past its last corner, which the
+; strip's tag doesn't send and whose clip doesn't go: a buffer's corners
+; reach 257 at most, 80 of them, and the unpacking's four at a time, 258 on
+; written after
 ;
-; the fog as strip.vsm's: the table's step of the square root of 1/z times
-; the density, held to 1 to 255.
+; a palette entry is a qword, a channel a word: the color's red, green,
+; blue and alpha, each a whole number, plus the offset's red, green, blue
+; and most of its three, over 256 (gs.cpp's palette_entry). a corner takes
+; the entry its normal's dot with the light picks, as the walk does
+; (engine/psp/sa1/walk.h): 127.5 plus 127.5 times the dot, held to 0 to
+; 255. the whole numbers are its color, the rest times 256 its offset; the
+; corner's color the color times qword 11, plus the offset times 13, plus
+; the corner's own offset's most times 14 (in w), plus 12, times the GS's
+; scale. a highlighted corner's alpha is so its offset's most, unscaled,
+; which the GS's HIGHLIGHT2 adds to the texel's three, as gs.cpp's
+; send_packet gives it.
 ;
-; a corner's w goes to start = max(w - 1, 0) and turn = w - 2 start, and
-; its triangle draws nothing where turn times its pixels' area, plus start,
-; is above 0. VF22 and VF23 hold the last two corners' pixels
+; the fog as strip.vsm's: the table's step of the square root of the density
+; over z, held to 4 to 63 (strip.vsm's 1 to 255 under the root, times 4).
+; an unfogged draw's GS takes no fog, and its corners take the table's all
+; the same, which gs.cpp's open_vu fills before any picture's
+;
+; a corner's triangle draws nothing where its pixels' area times its turn
+; is above 0, or where it starts a strip, or where CLIP put a corner of it
+; outside: VF14's w holds A's turn times 1e30, its z B's, and VF22 and VF23
+; the last two corners' pixels
+;
+; the clip (model_clip): a buffer's qwords past its corners' room, 258 on,
+; hold a GIF tag of nothing (258), the last four corners' view-space data
+; as a ring, three qwords each (259 to 270: the point and fog, the u and v
+; at the texture's scale, the color as the GS takes it; A's in the first or
+; third, B's after it), two polygons' room for the cut (A at 271, B at 295,
+; eight corners each), and the fans that go out (319 to 351). VI12 is the
+; ring's corner, VI13 the output's next qword, VI14 its last fan's tag. VI05
+; holds the sum of A's two places in the ring
         .vu
         .align 4
         .global VU1Model_CodeStart
         .global VU1Model_CodeEnd
 VU1Model_CodeStart:
-        NOP                     xtop VI02
-        NOP                     NOP
-        NOP                     ilw.x VI03, 1(VI02)
-        NOP                     lq VF21, 0(VI02)
-        NOP                     lq VF01, 2(VI02)
-        NOP                     lq VF02, 3(VI02)
-        NOP                     lq VF03, 4(VI02)
-        NOP                     lq VF04, 5(VI02)
-        NOP                     lq VF05, 6(VI02)
-        NOP                     lq VF06, 7(VI02)
-        NOP                     lq VF07, 8(VI02)
-        NOP                     lq VF08, 9(VI02)
-        NOP                     lq VF09, 10(VI02)
-        NOP                     lq VF18, 11(VI02)
-        NOP                     lq VF19, 12(VI02)
-        NOP                     lq VF20, 13(VI02)
-        NOP                     lq VF24, 14(VI02)
-        NOP                     iaddiu VI05, VI02, 15
-        NOP                     iaddiu VI04, VI02, 16
-        sub.xy VF22, VF00, VF00 NOP
-        sub.xy VF23, VF00, VF00 NOP
-        NOP                     ilw.y VI09, 1(VI02)
-        NOP                     iaddiu VI10, VI02, 16
-        NOP                     iadd VI11, VI03, VI00
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     ibeq VI09, VI00, model_corner
-        NOP                     NOP
+        NOP                            xtop VI02
+        NOP                            NOP
+        NOP                            ilw.x VI03, 1(VI02)
+        NOP                            lq VF24, 0(VI02)
+        NOP                            lq VF01, 2(VI02)
+        NOP                            lq VF02, 3(VI02)
+        NOP                            lq VF03, 4(VI02)
+        NOP                            lq VF04, 5(VI02)
+        NOP                            lq VF05, 6(VI02)
+        NOP                            lq VF06, 7(VI02)
+        NOP                            lq VF07, 8(VI02)
+        NOP                            lq VF08, 9(VI02)
+        NOP                            lq VF09, 10(VI02)
+        NOP                            lq VF18, 11(VI02)
+        NOP                            lq VF19, 12(VI02)
+        NOP                            lq VF20, 13(VI02)
+        NOP                            lq VF21, 14(VI02)
+        NOP                            lq VF31, 15(VI02)
+        NOP                            ilw.y VI09, 1(VI02)
+        NOP                            iaddiu VI10, VI02, 18
+        NOP                            iadd VI11, VI03, VI00
+        NOP                            NOP
+        NOP                            NOP
+        NOP                            ibeq VI09, VI00, model_unpacked
+        NOP                            NOP
 model_unpack:
-        NOP                     lq VF10, 0(VI10)
-        NOP                     lq VF16, 1(VI10)
-        NOP                     lq VF30, 2(VI10)
+        NOP                            lq VF10, 2(VI10)
+        NOP                            lq VF11, 5(VI10)
+        NOP                            lq VF12, 8(VI10)
+        NOP                            lq VF13, 11(VI10)
+        itof0 VF10, VF10               lq VF15, 1(VI10)
+        itof0 VF11, VF11               lq VF16, 4(VI10)
+        itof0 VF12, VF12               lq VF17, 7(VI10)
+        itof0 VF13, VF13               lq VF25, 10(VI10)
+        itof15.xyz VF15, VF15          sq VF10, 2(VI10)
+        itof0.w VF15, VF15             sq VF11, 5(VI10)
+        mulw.w VF26, VF10, VF00w       sq VF12, 8(VI10)
+        itof15.xyz VF16, VF16          sq VF13, 11(VI10)
+        itof0.w VF16, VF16             isubiu VI11, VI11, 4
+        mulw.w VF27, VF11, VF00w       sq VF15, 1(VI10)
+        itof15.xyz VF17, VF17          sq.w VF26, 0(VI10)
+        itof0.w VF17, VF17             NOP
+        mulw.w VF28, VF12, VF00w       sq VF16, 4(VI10)
+        itof15.xyz VF25, VF25          sq.w VF27, 3(VI10)
+        itof0.w VF25, VF25             NOP
+        mulw.w VF29, VF13, VF00w       sq VF17, 7(VI10)
+        NOP                            sq.w VF28, 6(VI10)
+        NOP                            NOP
+        NOP                            sq VF25, 10(VI10)
+        NOP                            sq.w VF29, 9(VI10)
+        NOP                            iaddiu VI10, VI10, 12
+        NOP                            NOP
+        NOP                            ibgtz VI11, model_unpack
+        NOP                            NOP
+model_unpacked:
+        sub.xy VF22, VF00, VF00        iaddiu VI12, VI02, 259
+        sub.xy VF23, VF00, VF00        iaddiu VI13, VI02, 319
+        sub VF28, VF00, VF00           iaddiu VI14, VI02, 319
+        NOP                            iaddiu VI06, VI00, 0x4000
+        NOP                            iadd VI05, VI12, VI12
+        NOP                            iadd VI06, VI06, VI06
+        NOP                            iaddiu VI05, VI05, 6
+        NOP                            sq VF28, 258(VI02)
+        NOP                            isw.x VI06, 258(VI02)
+        NOP                            ilw.w VI08, 1(VI02)
+        NOP                            iaddiu VI04, VI02, 18
+        NOP                            NOP
+        NOP                            NOP
+        NOP                            NOP
+        NOP                            ibne VI08, VI00, model_env
+        NOP                            NOP
+model_pair:
+        NOP                            lq VF10, 0(VI04)
+        NOP                            lq VF11, 3(VI04)
+        NOP                            lq VF12, 1(VI04)
+        NOP                            lq VF13, 4(VI04)
+        mulax ACC, VF01, VF10x         lq.xy VF15, 2(VI04)
+        madday ACC, VF02, VF10y        iaddiu VI06, VI00, 4
+        maddaz ACC, VF03, VF10z        lq.xy VF16, 5(VI04)
+        maddw VF17, VF04, VF00w        NOP
+        mulax ACC, VF01, VF11x         NOP
+        madday ACC, VF02, VF11y        NOP
+        maddaz ACC, VF03, VF11z        NOP
+        maddw VF25, VF04, VF00w        ersqrt P, VF17z
+        mulaw.w ACC, VF09, VF00w       div Q, VF00w, VF17z
+        maddax.w ACC, VF05, VF12x      sq.xyz VF17, 0(VI12)
+        madday.w ACC, VF06, VF12y      NOP
+        maddz.w VF26, VF24, VF12z      sq.xyz VF25, 3(VI12)
+        mulaw.w ACC, VF09, VF00w       NOP
+        maddax.w ACC, VF05, VF13x      NOP
+        madday.w ACC, VF06, VF13y      NOP
+        maddz.w VF27, VF24, VF13z      waitq
+        maxx.w VF26, VF26, VF09x       NOP
+        mul.xy VF28, VF17, VF05        NOP
+        mul.xy VF15, VF15, VF08        NOP
+        maxx.w VF27, VF27, VF09x       NOP
+        miniy.w VF26, VF26, VF09y      NOP
+        mul.xy VF26, VF28, VF31        NOP
+        mulq.xy VF28, VF28, Q          sq VF15, 1(VI12)
+        miniy.w VF27, VF27, VF09y      NOP
+        ftoi0.w VF26, VF26             NOP
+        mulq.z VF28, VF05, Q           waitp
+        mulq.xy VF15, VF15, Q          mfp.w VF28, P
+        ftoi0.w VF27, VF27             ersqrt P, VF25z
+        addq.z VF15, VF00, Q           mtir VI07, VF26w
+        mul.xy VF30, VF25, VF05        lq VF29, 0(VI07)
+        subw.z VF26, VF17, VF31w       div Q, VF00w, VF25z
+        subw.z VF27, VF25, VF31w       mtir VI08, VF27w
+        add.xy VF28, VF28, VF06        sq VF15, 0(VI04)
+        ftoi0 VF15, VF29               NOP
+        mul.xy VF27, VF30, VF31        NOP
+        mulz.w VF14, VF10, VF08z       NOP
+        ftoi0.w VF10, VF10             NOP
+        itof0 VF15, VF15               waitq
+        mulq.xy VF30, VF30, Q          NOP
+        clipw.xyz VF26, VF17w          lq VF17, 0(VI08)
+        mulw.z VF14, VF08, VF11w       mtir VI15, VF10w
+        sub VF29, VF29, VF15           iaddiu VI15, VI15, 2
+        add.xy VF30, VF30, VF06        iand VI15, VI15, VI06
+        ftoi0 VF26, VF17               NOP
+        ftoi0.w VF11, VF11             NOP
+        mulz VF29, VF29, VF09z         mfp.w VF30, P
+        clipw.xyz VF27, VF25w          waitp
+        itof0 VF26, VF26               NOP
+        mula ACC, VF15, VF18           mtir VI07, VF11w
+        madda ACC, VF29, VF20          iaddiu VI07, VI07, 2
+        madda ACC, VF12, VF21          iand VI07, VI07, VI06
+        sub VF17, VF17, VF26           fcand VI01, 0xffffc0
+        sub.xy VF10, VF28, VF22        iadd VI10, VI15, VI01
+        sub.xy VF25, VF23, VF22        iadd VI09, VI01, VI00
+        maddw VF15, VF19, VF00w        fcand VI01, 0x03ffff
+        mulz VF17, VF17, VF09z         iadd VI11, VI07, VI01
+        mula ACC, VF26, VF18           mfir.w VF25, VI10
+        sub.xy VF11, VF30, VF23        mfir.w VF27, VI11
+        sub.xy VF27, VF28, VF23        ior VI09, VI09, VI01
+        madda ACC, VF17, VF20          NOP
+        madda ACC, VF13, VF21          NOP
+        maddw VF26, VF19, VF00w        NOP
+        opmula.xyz ACC, VF25, VF10     NOP
+        mulx.w VF28, VF28, VF24x       NOP
+        mulx.w VF30, VF30, VF24x       NOP
+        opmsub.xyz VF25, VF25, VF10    NOP
+        opmula.xyz ACC, VF27, VF11     NOP
+        opmsub.xyz VF27, VF27, VF11    NOP
+        maxy.w VF28, VF28, VF24y       NOP
+        maxy.w VF30, VF30, VF24y       NOP
+        itof0.w VF25, VF25             NOP
+        itof0.w VF27, VF27             NOP
+        mulw.z VF25, VF25, VF14w       NOP
+        mulz.z VF27, VF27, VF14z       NOP
+        miniz.w VF28, VF28, VF24z      NOP
+        miniz.w VF30, VF30, VF24z      NOP
+        maxw.z VF25, VF25, VF25w       NOP
+        maxw.z VF27, VF27, VF27w       NOP
+        ftoi0.w VF28, VF28             NOP
+        ftoi0.w VF30, VF30             NOP
+        miniw.z VF25, VF25, VF00w      NOP
+        miniw.z VF27, VF27, VF00w      NOP
+        mul.xy VF16, VF16, VF08        mtir VI08, VF28w
+        mulq.z VF30, VF05, Q           mtir VI06, VF30w
+        mulz.w VF25, VF08, VF25z       lq.w VF28, 0(VI08)
+        mulz.w VF27, VF08, VF27z       lq.w VF30, 0(VI06)
+        mul VF15, VF15, VF07           sq VF16, 4(VI12)
+        mul VF26, VF26, VF07           NOP
+        mulq.xy VF16, VF16, Q          sq.w VF28, 0(VI12)
+        add.w VF28, VF28, VF25         sq.w VF30, 3(VI12)
+        add.w VF30, VF30, VF27         sq VF15, 2(VI12)
+        addq.z VF16, VF00, Q           sq VF26, 5(VI12)
+        ftoi0 VF29, VF15               NOP
+        ftoi0 VF12, VF26               NOP
+        ftoi4 VF17, VF28               NOP
+        ftoi4 VF13, VF30               sq VF16, 3(VI04)
+        add.xy VF22, VF00, VF28        sq VF29, 1(VI04)
+        add.xy VF23, VF00, VF30        sq VF12, 4(VI04)
+        NOP                            sq VF17, 2(VI04)
+        NOP                            sq VF13, 5(VI04)
+        NOP                            iaddiu VI04, VI04, 6
+        NOP                            ibne VI09, VI00, model_pair_clips
+        NOP                            NOP
+model_pair_back:
+        NOP                            isubiu VI03, VI03, 2
+        NOP                            isub VI12, VI05, VI12
+        NOP                            ibgtz VI03, model_pair
+        NOP                            NOP
+        NOP                            b model_strip
+        NOP                            NOP
+model_env:
+        NOP                            lq VF10, 0(VI04)
+        NOP                            lq VF11, 1(VI04)
+        NOP                            lq VF12, 3(VI04)
+        NOP                            lq VF13, 4(VI04)
+        mulax ACC, VF01, VF10x         iaddiu VI06, VI00, 4
+        madday ACC, VF02, VF10y        NOP
+        maddaz ACC, VF03, VF10z        NOP
+        maddw VF15, VF04, VF00w        NOP
+        mulax.xy ACC, VF01, VF11x      NOP
+        madday.xy ACC, VF02, VF11y     NOP
+        maddz.xy VF16, VF03, VF11z     NOP
+        mulax ACC, VF01, VF12x         ersqrt P, VF15z
+        madday ACC, VF02, VF12y        div Q, VF00w, VF15z
+        maddaz ACC, VF03, VF12z        sq.xyz VF15, 0(VI12)
+        maddw VF17, VF04, VF00w        NOP
+        mulaw.w ACC, VF09, VF00w       NOP
+        maddax.w ACC, VF05, VF11x      NOP
+        madday.w ACC, VF06, VF11y      NOP
+        maddz.w VF25, VF24, VF11z      sq.xyz VF17, 3(VI12)
+        mulaw.w ACC, VF09, VF00w       waitq
+        maddax.w ACC, VF05, VF13x      NOP
+        madday.w ACC, VF06, VF13y      NOP
+        maddz.w VF26, VF24, VF13z      NOP
+        maxx.w VF25, VF25, VF09x       NOP
+        mulz.xy VF16, VF16, VF06z      NOP
+        mul.xy VF27, VF15, VF05        NOP
+        maxx.w VF26, VF26, VF09x       NOP
+        miniy.w VF25, VF25, VF09y      NOP
+        addz.xy VF16, VF16, VF06z      NOP
+        mul.xy VF25, VF27, VF31        waitp
+        miniy.w VF26, VF26, VF09y      mfp.w VF27, P
+        ftoi0.w VF25, VF25             ersqrt P, VF17z
+        mul.xy VF16, VF16, VF08        NOP
+        mulq.xy VF27, VF27, Q          NOP
+        ftoi0.w VF26, VF26             NOP
+        mulq.z VF27, VF05, Q           mtir VI07, VF25w
+        mul.xy VF29, VF17, VF05        lq VF28, 0(VI07)
+        subw.z VF25, VF15, VF31w       sq VF16, 1(VI12)
+        mulq.xy VF16, VF16, Q          mtir VI08, VF26w
+        addq.z VF16, VF00, Q           lq VF30, 0(VI08)
+        mul.xy VF26, VF29, VF31        div Q, VF00w, VF17z
+        subw.z VF26, VF17, VF31w       NOP
+        mulax.xy ACC, VF01, VF13x      NOP
+        add.xy VF27, VF27, VF06        sq VF16, 0(VI04)
+        ftoi0 VF16, VF28               NOP
+        madday.xy ACC, VF02, VF13y     NOP
+        mulz.w VF14, VF10, VF08z       NOP
+        mulq.xy VF29, VF29, Q          waitq
+        itof0 VF16, VF16               NOP
+        ftoi0.w VF10, VF10             mfp.w VF29, P
+        clipw.xyz VF25, VF15w          waitp
+        ftoi0 VF15, VF30               NOP
+        sub VF28, VF28, VF16           NOP
+        add.xy VF29, VF29, VF06        mtir VI15, VF10w
+        maddz.xy VF25, VF03, VF13z     iaddiu VI15, VI15, 2
+        itof0 VF15, VF15               iand VI15, VI15, VI06
+        mulz VF28, VF28, VF09z         NOP
+        mulw.z VF14, VF08, VF12w       NOP
+        ftoi0.w VF12, VF12             NOP
+        sub VF30, VF30, VF15           NOP
+        clipw.xyz VF26, VF17w          NOP
+        mula ACC, VF16, VF18           NOP
+        madda ACC, VF28, VF20          mtir VI07, VF12w
+        mulz VF30, VF30, VF09z         iaddiu VI07, VI07, 2
+        madda ACC, VF11, VF21          iand VI07, VI07, VI06
+        sub.xy VF10, VF27, VF22        fcand VI01, 0xffffc0
+        sub.xy VF17, VF23, VF22        iadd VI10, VI15, VI01
+        maddw VF16, VF19, VF00w        iadd VI09, VI01, VI00
+        mula ACC, VF15, VF18           fcand VI01, 0x03ffff
+        sub.xy VF26, VF29, VF23        iadd VI11, VI07, VI01
+        sub.xy VF12, VF27, VF23        mfir.w VF17, VI10
+        madda ACC, VF30, VF20          mfir.w VF12, VI11
+        madda ACC, VF13, VF21          ior VI09, VI09, VI01
+        maddw VF15, VF19, VF00w        NOP
+        opmula.xyz ACC, VF17, VF10     NOP
+        mulx.w VF27, VF27, VF24x       NOP
+        mulx.w VF29, VF29, VF24x       NOP
+        opmsub.xyz VF17, VF17, VF10    NOP
+        opmula.xyz ACC, VF12, VF26     NOP
+        opmsub.xyz VF12, VF12, VF26    NOP
+        maxy.w VF27, VF27, VF24y       NOP
+        maxy.w VF29, VF29, VF24y       NOP
+        itof0.w VF17, VF17             NOP
+        itof0.w VF12, VF12             NOP
+        mulw.z VF17, VF17, VF14w       NOP
+        mulz.z VF12, VF12, VF14z       NOP
+        miniz.w VF27, VF27, VF24z      NOP
+        miniz.w VF29, VF29, VF24z      NOP
+        maxw.z VF17, VF17, VF17w       NOP
+        maxw.z VF12, VF12, VF12w       NOP
+        ftoi0.w VF27, VF27             NOP
+        ftoi0.w VF29, VF29             NOP
+        mulz.xy VF25, VF25, VF06z      NOP
+        miniw.z VF17, VF17, VF00w      NOP
+        miniw.z VF12, VF12, VF00w      mtir VI08, VF27w
+        mulq.z VF29, VF05, Q           mtir VI06, VF29w
+        addz.xy VF25, VF25, VF06z      lq.w VF27, 0(VI08)
+        mulz.w VF17, VF08, VF17z       lq.w VF29, 0(VI06)
+        mulz.w VF12, VF08, VF12z       NOP
+        mul VF16, VF16, VF07           NOP
+        mul.xy VF25, VF25, VF08        sq.w VF27, 0(VI12)
+        mul VF15, VF15, VF07           sq.w VF29, 3(VI12)
+        add.w VF27, VF27, VF17         NOP
+        add.w VF29, VF29, VF12         sq VF16, 2(VI12)
+        ftoi0 VF28, VF16               sq VF25, 4(VI12)
+        mulq.xy VF25, VF25, Q          sq VF15, 5(VI12)
+        addq.z VF25, VF00, Q           NOP
+        ftoi0 VF11, VF15               NOP
+        ftoi4 VF30, VF27               sq VF28, 1(VI04)
+        ftoi4 VF13, VF29               NOP
+        add.xy VF22, VF00, VF27        sq VF25, 3(VI04)
+        add.xy VF23, VF00, VF29        sq VF11, 4(VI04)
+        NOP                            sq VF30, 2(VI04)
+        NOP                            sq VF13, 5(VI04)
+        NOP                            iaddiu VI04, VI04, 6
+        NOP                            ibne VI09, VI00, model_env_clips
+        NOP                            NOP
+model_env_back:
+        NOP                            isubiu VI03, VI03, 2
+        NOP                            isub VI12, VI05, VI12
+        NOP                            ibgtz VI03, model_env
+        NOP                            NOP
+        NOP                            b model_strip
+        NOP                            NOP
+; the strip, then the fans still held; the tag of nothing at 258 waits
+; out the strip's transfer, so the program ends only when VU1 has sent
+; all it wrote: the VIF fills this buffer again with the batch after
+; next once the next batch's program starts, which on the console
+; doesn't wait for the GIF, and a strip still on its way took that
+; batch's corners
+model_strip:
+        NOP                            iaddiu VI06, VI02, 17
+        NOP                            NOP
+        NOP                            xgkick VI06
+        NOP                            iaddiu VI06, VI02, 319
+        NOP                            NOP
+        NOP                            ibeq VI13, VI06, model_done
+        NOP                            NOP
+        NOP                            bal VI15, model_flush
+        NOP                            NOP
+model_done:
+        NOP                            iaddiu VI07, VI02, 258
+        NOP                            NOP
+        NOP                            xgkick VI07
+        NOP[E]                         NOP
+        NOP                            NOP
+
+; a pair's clips, where either triangle's corners CLIP put outside: each
+; that starts no strip, B's only where it is the batch's, A's first
+model_pair_clips:
+        NOP                            isubiu VI06, VI10, 1
+        NOP                            isw.y VI11, 15(VI02)
+        NOP                            ibne VI06, VI00, model_pair_clip_b
+        NOP                            NOP
+        NOP                            bal VI15, model_clip
+        NOP                            NOP
+model_pair_clip_b:
+        NOP                            ilw.y VI06, 15(VI02)
+        NOP                            isubiu VI07, VI03, 1
+        NOP                            NOP
+        NOP                            NOP
+        NOP                            NOP
+        NOP                            isubiu VI06, VI06, 1
+        NOP                            iblez VI07, model_pair_clip_end
+        NOP                            NOP
+        NOP                            ibne VI06, VI00, model_pair_clip_end
+        NOP                            NOP
+        mulz.w VF14, VF00, VF14z       iaddiu VI12, VI12, 3
+        NOP                            bal VI15, model_clip
+        NOP                            NOP
+        NOP                            isubiu VI12, VI12, 3
+model_pair_clip_end:
+        NOP                            b model_pair_back
+        NOP                            NOP
+model_env_clips:
+        NOP                            isubiu VI06, VI10, 1
+        NOP                            isw.y VI11, 15(VI02)
+        NOP                            ibne VI06, VI00, model_env_clip_b
+        NOP                            NOP
+        NOP                            bal VI15, model_clip
+        NOP                            NOP
+model_env_clip_b:
+        NOP                            ilw.y VI06, 15(VI02)
+        NOP                            isubiu VI07, VI03, 1
+        NOP                            NOP
+        NOP                            NOP
+        NOP                            NOP
+        NOP                            isubiu VI06, VI06, 1
+        NOP                            iblez VI07, model_env_clip_end
+        NOP                            NOP
+        NOP                            ibne VI06, VI00, model_env_clip_end
+        NOP                            NOP
+        mulz.w VF14, VF00, VF14z       iaddiu VI12, VI12, 3
+        NOP                            bal VI15, model_clip
+        NOP                            NOP
+        NOP                            isubiu VI12, VI12, 3
+model_env_clip_end:
+        NOP                            b model_env_back
+        NOP                            NOP
+
+; the clip of the triangle the strip's corner ends, whose corners CLIP put
+; past a side of the reach or nearer than the near plane, and which isn't a
+; strip's start: its three corners' view-space data from the ring, cut
+; against the near plane and the reach's four sides in turn (Sutherland and
+; Hodgman's, between A and B), each new corner's data at the cut's share of
+; its edge, then projected, lit and fogged as the strip's corners are, and
+; sent as a fan of its own, unless its turn culls it. VI15 holds the return,
+; kept in qword 15's x while the passes take it
+model_clip:
+        NOP                     isw.x VI15, 15(VI02)
+        NOP                     iaddiu VI06, VI13, 25
+        NOP                     iaddiu VI07, VI02, 352
+        NOP                     NOP
+        NOP                     isub VI06, VI07, VI06
+        NOP                     NOP
+        NOP                     ibgez VI06, model_clip_room
+        NOP                     NOP
+        NOP                     bal VI15, model_flush
+        NOP                     NOP
+model_clip_room:
+        NOP                     isubiu VI06, VI12, 6
+        NOP                     iaddiu VI07, VI02, 259
+        NOP                     NOP
+        NOP                     isub VI08, VI06, VI07
+        NOP                     NOP
+        NOP                     ibgez VI08, model_clip_a
+        NOP                     NOP
+        NOP                     iaddiu VI06, VI06, 12
+model_clip_a:
+        NOP                     isubiu VI08, VI12, 3
+        NOP                     NOP
+        NOP                     isub VI09, VI08, VI07
+        NOP                     NOP
+        NOP                     ibgez VI09, model_clip_b
+        NOP                     NOP
+        NOP                     iaddiu VI08, VI08, 12
+model_clip_b:
+        NOP                     lq VF10, 0(VI06)
+        NOP                     lq VF13, 1(VI06)
+        NOP                     lq VF15, 2(VI06)
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        itof15.xyz VF16, VF16   NOP
-        itof0.w VF16, VF16      NOP
-        itof0 VF30, VF30        NOP
+        NOP                     sq VF10, 271(VI02)
+        NOP                     sq VF13, 272(VI02)
+        NOP                     sq VF15, 273(VI02)
+        NOP                     lq VF10, 0(VI08)
+        NOP                     lq VF13, 1(VI08)
+        NOP                     lq VF15, 2(VI08)
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        mulw.w VF10, VF30, VF00w NOP
+        NOP                     sq VF10, 274(VI02)
+        NOP                     sq VF13, 275(VI02)
+        NOP                     sq VF15, 276(VI02)
+        NOP                     lq VF10, 0(VI12)
+        NOP                     lq VF13, 1(VI12)
+        NOP                     lq VF15, 2(VI12)
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        NOP                     sq.w VF10, 0(VI10)
-        NOP                     sq VF16, 1(VI10)
-        NOP                     sq VF30, 2(VI10)
-        NOP                     iaddiu VI10, VI10, 3
-        NOP                     isubiu VI11, VI11, 1
-        NOP                     NOP
-        NOP                     ibne VI11, VI00, model_unpack
-        NOP                     NOP
-model_corner:
-        NOP                     lq VF10, 0(VI04)
-        NOP                     lq VF16, 1(VI04)
-        NOP                     lq VF30, 2(VI04)
-        NOP                     NOP
-        NOP                     NOP
-        mulax ACC, VF01, VF10x  NOP
-        madday ACC, VF02, VF10y NOP
-        maddaz ACC, VF03, VF10z NOP
-        maddw VF11, VF04, VF00w NOP
-        mul.xyz VF17, VF16, VF09 NOP
-        subw.w VF12, VF10, VF00w NOP
-        muly.x VF30, VF30, VF08y NOP
-        mulz.y VF30, VF30, VF08z NOP
-        NOP                     div Q, VF00w, VF11z
-        mulax.w ACC, VF00, VF17x NOP
-        madday.w ACC, VF00, VF17y NOP
-        maddz.w VF17, VF00, VF17z NOP
-        maxx.w VF12, VF12, VF00x NOP
-        mul.xy VF15, VF11, VF05 NOP
-        mulx.w VF17, VF17, VF20x NOP
-        sub.w VF14, VF10, VF12  NOP
-        addx.w VF17, VF17, VF20x NOP
-        sub.w VF14, VF14, VF12  NOP
-        maxx.w VF17, VF17, VF00x NOP
-        miniy.w VF17, VF17, VF20y NOP
-        ftoi0.w VF17, VF17      NOP
+        NOP                     sq VF10, 277(VI02)
+        NOP                     sq VF13, 278(VI02)
+        NOP                     sq VF15, 279(VI02)
+        mul.xy VF26, VF05, VF31   NOP
+        sub VF27, VF00, VF00    NOP
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        NOP                     mtir VI07, VF17w
+        addw.z VF27, VF27, VF00w NOP
         NOP                     NOP
-        NOP                     iaddiu VI07, VI07, 64
         NOP                     NOP
-        NOP                     lq VF25, 0(VI07)
+        NOP                     NOP
+        subz.w VF27, VF27, VF31z NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     iaddiu VI06, VI02, 271
+        NOP                     iaddiu VI07, VI00, 3
+        NOP                     iaddiu VI08, VI02, 295
+        NOP                     bal VI11, model_pass
+        NOP                     NOP
+        NOP                     isubiu VI06, VI10, 3
+        NOP                     NOP
+        NOP                     ibltz VI06, model_clip_end
+        NOP                     NOP
+        sub VF27, VF00, VF00    NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        addw.z VF27, VF27, VF00w NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        subw.x VF27, VF27, VF00w NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     iaddiu VI06, VI02, 295
+        NOP                     iadd VI07, VI10, VI00
+        NOP                     iaddiu VI08, VI02, 271
+        NOP                     bal VI11, model_pass
+        NOP                     NOP
+        NOP                     isubiu VI06, VI10, 3
+        NOP                     NOP
+        NOP                     ibltz VI06, model_clip_end
+        NOP                     NOP
+        sub VF27, VF00, VF00    NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        addw.z VF27, VF27, VF00w NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        addw.x VF27, VF27, VF00w NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     iaddiu VI06, VI02, 271
+        NOP                     iadd VI07, VI10, VI00
+        NOP                     iaddiu VI08, VI02, 295
+        NOP                     bal VI11, model_pass
+        NOP                     NOP
+        NOP                     isubiu VI06, VI10, 3
+        NOP                     NOP
+        NOP                     ibltz VI06, model_clip_end
+        NOP                     NOP
+        sub VF27, VF00, VF00    NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        addw.z VF27, VF27, VF00w NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        subw.y VF27, VF27, VF00w NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     iaddiu VI06, VI02, 295
+        NOP                     iadd VI07, VI10, VI00
+        NOP                     iaddiu VI08, VI02, 271
+        NOP                     bal VI11, model_pass
+        NOP                     NOP
+        NOP                     isubiu VI06, VI10, 3
+        NOP                     NOP
+        NOP                     ibltz VI06, model_clip_end
+        NOP                     NOP
+        sub VF27, VF00, VF00    NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        addw.z VF27, VF27, VF00w NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        addw.y VF27, VF27, VF00w NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     iaddiu VI06, VI02, 271
+        NOP                     iadd VI07, VI10, VI00
+        NOP                     iaddiu VI08, VI13, 1
+        NOP                     bal VI11, model_pass
+        NOP                     NOP
+        NOP                     isubiu VI06, VI10, 3
+        NOP                     NOP
+        NOP                     ibltz VI06, model_clip_end
+        NOP                     NOP
+; the polygon at the output's next qword but one: each corner projected in
+; place to the GS's ST, RGBAQ and XYZF2, the first three's pixels kept for
+; the cull
+        NOP                     iaddiu VI06, VI13, 1
+        NOP                     iadd VI09, VI10, VI00
+        NOP                     iaddiu VI07, VI00, 0
+model_emit_next:
+        NOP                     lq VF10, 0(VI06)
+        NOP                     lq VF12, 1(VI06)
+        NOP                     lq VF13, 2(VI06)
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     div Q, VF00w, VF10z
+        mul.xy VF15, VF10, VF05 NOP
+        mulw.w VF15, VF10, VF00w NOP
+        ftoi0 VF13, VF13        NOP
         NOP                     waitq
         mulq.xy VF15, VF15, Q   NOP
         mulq.z VF15, VF05, Q    NOP
-        mulq.xy VF30, VF30, Q   NOP
-        addq.z VF30, VF00, Q    NOP
-        mulq.x VF31, VF21, Q    NOP
+        mulq.xy VF12, VF12, Q   NOP
+        addq.z VF12, VF00, Q    NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
         add.xy VF15, VF15, VF06 NOP
         NOP                     NOP
         NOP                     NOP
-        maxw.x VF31, VF31, VF00w NOP
         NOP                     NOP
+        ftoi4 VF16, VF15        NOP
         NOP                     NOP
         NOP                     NOP
-        miniy.x VF31, VF31, VF20y NOP
         NOP                     NOP
+        NOP                     sq VF12, 0(VI06)
+        NOP                     sq VF13, 1(VI06)
+        NOP                     sq VF16, 2(VI06)
+        NOP                     iaddiu VI01, VI00, 1
         NOP                     NOP
+        NOP                     ibeq VI07, VI00, model_emit_first
         NOP                     NOP
-        NOP                     sqrt Q, VF31x
-        NOP                     waitq
-        addq.x VF31, VF00, Q    NOP
+        NOP                     ibeq VI07, VI01, model_emit_second
         NOP                     NOP
+        NOP                     iaddiu VI01, VI00, 2
         NOP                     NOP
+        NOP                     ibne VI07, VI01, model_emit_on
         NOP                     NOP
-        mulw.x VF31, VF31, VF21w NOP
+; the third corner: the cull, by the strip's rule, of the polygon's turn
+        sub.xy VF26, VF29, VF17 NOP
+        sub.xy VF27, VF15, VF17 NOP
         NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        ftoi0.x VF31, VF31      NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     mtir VI08, VF31x
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     lq.x VF26, 0(VI08)
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        muly.x VF26, VF26, VF21y NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        addz.x VF14, VF26, VF21z NOP
-        mulz.x VF26, VF25, VF20z NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        ftoi0.x VF26, VF26      NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        itof0.x VF26, VF26      NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        mulx.x VF27, VF24, VF26x NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        sub.x VF27, VF25, VF27  NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        mulw.x VF28, VF27, VF20w NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        ftoi0.x VF28, VF28      NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        itof0.x VF28, VF28      NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        muly.x VF31, VF28, VF24y NOP
-        addx.x VF29, VF00, VF26x NOP
-        addx.y VF29, VF00, VF28x NOP
-        mulz.w VF29, VF00, VF25z NOP
-        sub.x VF31, VF27, VF31  NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        addx.z VF29, VF00, VF31x NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        mul VF29, VF29, VF18    NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        add VF29, VF29, VF19    NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        mul VF29, VF29, VF07    NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        mulaw.w ACC, VF29, VF05w NOP
-        maddaz.w ACC, VF25, VF06z NOP
-        maddw.w VF29, VF16, VF06w NOP
-        NOP                     NOP
-        NOP                     NOP
-        NOP                     NOP
-        ftoi0 VF13, VF29        NOP
-        sub.xy VF26, VF23, VF22 NOP
-        sub.xy VF27, VF15, VF22 NOP
-        add.xy VF22, VF00, VF23 NOP
-        add.xy VF23, VF00, VF15 NOP
         NOP                     NOP
         NOP                     NOP
         muly.x VF28, VF26, VF27y NOP
@@ -280,45 +736,237 @@ model_corner:
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        mulx.x VF28, VF28, VF08x NOP
+        NOP                     iaddiu VI01, VI00, 0x88
+        NOP                     fmand VI01, VI01
+        NOP                     NOP
+        NOP                     ibeq VI01, VI00, model_clip_end
+        NOP                     NOP
+        NOP                     b model_emit_on
+        NOP                     NOP
+model_emit_first:
+        add.xy VF17, VF00, VF15 NOP
+        NOP                     b model_emit_on
+        NOP                     NOP
+model_emit_second:
+        add.xy VF29, VF00, VF15 NOP
+model_emit_on:
+        NOP                     iaddiu VI06, VI06, 3
+        NOP                     iaddiu VI07, VI07, 1
+        NOP                     isubiu VI09, VI09, 1
+        NOP                     NOP
+        NOP                     ibne VI09, VI00, model_emit_next
+        NOP                     NOP
+; its tag, the fan's, of its corners' count, and the output on past it
+        NOP                     lq VF10, 16(VI02)
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        addw.x VF28, VF28, VF12w NOP
+        NOP                     sq VF10, 0(VI13)
+        NOP                     NOP
+        NOP                     isw.x VI10, 0(VI13)
+        NOP                     iadd VI14, VI13, VI00
+        NOP                     iadd VI06, VI10, VI10
+        NOP                     iadd VI06, VI06, VI10
+        NOP                     iaddiu VI06, VI06, 1
+        NOP                     iadd VI13, VI13, VI06
+model_clip_end:
+        NOP                     ilw.x VI15, 15(VI02)
+        NOP                     NOP
+        NOP                     jr VI15
+        NOP                     NOP
+
+; a pass of Sutherland and Hodgman's: the polygon of VI07 corners at VI06
+; against the plane in VF27, to VI08, its corners' count to VI10. each
+; corner a goes before b, the last first. VI11 holds the return
+model_pass:
+        NOP                     iaddiu VI10, VI00, 0
+        NOP                     iadd VI15, VI07, VI07
+        NOP                     iadd VI15, VI15, VI07
+        NOP                     iadd VI15, VI15, VI06
+        NOP                     isubiu VI15, VI15, 3
+        NOP                     iadd VI09, VI07, VI00
+        NOP                     lq VF16, 0(VI15)
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        maxx.x VF28, VF28, VF00x NOP
+        mul.xy VF17, VF16, VF26 NOP
+        mulw.z VF17, VF16, VF00w NOP
+        mulw.w VF17, VF00, VF00w NOP
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        miniw.x VF28, VF28, VF00w NOP
+        mul VF17, VF17, VF27    NOP
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        mulx.w VF15, VF08, VF28x NOP
+        addy.x VF17, VF17, VF17y NOP
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        addx.w VF15, VF15, VF14x NOP
+        addz.x VF17, VF17, VF17z NOP
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        ftoi4 VF15, VF15        NOP
+        addw.x VF25, VF17, VF17w NOP
         NOP                     NOP
         NOP                     NOP
         NOP                     NOP
-        NOP                     sq VF30, 0(VI04)
-        NOP                     sq VF13, 1(VI04)
-        NOP                     sq VF15, 2(VI04)
-        NOP                     iaddiu VI04, VI04, 3
-        NOP                     isubiu VI03, VI03, 1
+        NOP                     iaddiu VI07, VI00, 0x80
+        NOP                     fmand VI07, VI07
+model_pass_next:
+        NOP                     lq VF16, 0(VI06)
         NOP                     NOP
         NOP                     NOP
-        NOP                     ibne VI03, VI00, model_corner
         NOP                     NOP
-        NOP                     xgkick VI05
-        NOP[E]                  NOP
+        mul.xy VF17, VF16, VF26 NOP
+        mulw.z VF17, VF16, VF00w NOP
+        mulw.w VF17, VF00, VF00w NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        mul VF17, VF17, VF27    NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        addy.x VF17, VF17, VF17y NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        addz.x VF17, VF17, VF17z NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        addw.x VF28, VF17, VF17w NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     iaddiu VI01, VI00, 0x80
+        NOP                     fmand VI01, VI01
+        NOP                     NOP
+        NOP                     ibne VI01, VI00, model_pass_bout
+        NOP                     NOP
+        NOP                     ibeq VI07, VI00, model_pass_bin
+        NOP                     NOP
+        sub.x VF29, VF25, VF28  NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     div Q, VF25x, VF29x
+        NOP                     lq VF10, 0(VI15)
+        NOP                     lq VF12, 1(VI15)
+        NOP                     lq VF13, 2(VI15)
+        NOP                     lq VF15, 0(VI06)
+        NOP                     lq VF16, 1(VI06)
+        NOP                     lq VF30, 2(VI06)
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     waitq
+        sub VF15, VF15, VF10    NOP
+        sub VF16, VF16, VF12    NOP
+        sub VF30, VF30, VF13    NOP
+        NOP                     NOP
+        NOP                     NOP
+        mulq VF15, VF15, Q      NOP
+        mulq VF16, VF16, Q      NOP
+        mulq VF30, VF30, Q      NOP
+        NOP                     NOP
+        NOP                     NOP
+        add VF15, VF15, VF10    NOP
+        add VF16, VF16, VF12    NOP
+        add VF30, VF30, VF13    NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     sq VF15, 0(VI08)
+        NOP                     sq VF16, 1(VI08)
+        NOP                     sq VF30, 2(VI08)
+        NOP                     iaddiu VI08, VI08, 3
+        NOP                     iaddiu VI10, VI10, 1
+model_pass_bin:
+        NOP                     lq VF15, 0(VI06)
+        NOP                     lq VF16, 1(VI06)
+        NOP                     lq VF30, 2(VI06)
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     sq VF15, 0(VI08)
+        NOP                     sq VF16, 1(VI08)
+        NOP                     sq VF30, 2(VI08)
+        NOP                     iaddiu VI08, VI08, 3
+        NOP                     iaddiu VI10, VI10, 1
+        NOP                     b model_pass_adv
+        NOP                     NOP
+model_pass_bout:
+        NOP                     ibne VI07, VI00, model_pass_adv
+        NOP                     NOP
+        sub.x VF29, VF25, VF28  NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     div Q, VF25x, VF29x
+        NOP                     lq VF10, 0(VI15)
+        NOP                     lq VF12, 1(VI15)
+        NOP                     lq VF13, 2(VI15)
+        NOP                     lq VF15, 0(VI06)
+        NOP                     lq VF16, 1(VI06)
+        NOP                     lq VF30, 2(VI06)
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     waitq
+        sub VF15, VF15, VF10    NOP
+        sub VF16, VF16, VF12    NOP
+        sub VF30, VF30, VF13    NOP
+        NOP                     NOP
+        NOP                     NOP
+        mulq VF15, VF15, Q      NOP
+        mulq VF16, VF16, Q      NOP
+        mulq VF30, VF30, Q      NOP
+        NOP                     NOP
+        NOP                     NOP
+        add VF15, VF15, VF10    NOP
+        add VF16, VF16, VF12    NOP
+        add VF30, VF30, VF13    NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     NOP
+        NOP                     sq VF15, 0(VI08)
+        NOP                     sq VF16, 1(VI08)
+        NOP                     sq VF30, 2(VI08)
+        NOP                     iaddiu VI08, VI08, 3
+        NOP                     iaddiu VI10, VI10, 1
+model_pass_adv:
+        addx.x VF25, VF00, VF28x NOP
+        NOP                     iadd VI07, VI01, VI00
+        NOP                     iadd VI15, VI06, VI00
+        NOP                     iaddiu VI06, VI06, 3
+        NOP                     isubiu VI09, VI09, 1
+        NOP                     NOP
+        NOP                     ibne VI09, VI00, model_pass_next
+        NOP                     NOP
+        NOP                     jr VI11
+        NOP                     NOP
+
+; the output's fans to the GS: the last's tag ends the packet, and a tag of
+; nothing at 258 waits out the transfer, so the output may be written again.
+; VI15 holds the return
+model_flush:
+        NOP                     ilw.x VI06, 0(VI14)
+        NOP                     iaddiu VI07, VI00, 0x4000
+        NOP                     iadd VI07, VI07, VI07
+        NOP                     NOP
+        NOP                     ior VI06, VI06, VI07
+        NOP                     NOP
+        NOP                     isw.x VI06, 0(VI14)
+        NOP                     iaddiu VI06, VI02, 319
+        NOP                     NOP
+        NOP                     xgkick VI06
+        NOP                     iaddiu VI07, VI02, 258
+        NOP                     NOP
+        NOP                     xgkick VI07
+        NOP                     iaddiu VI13, VI02, 319
+        NOP                     jr VI15
         NOP                     NOP
         .align 4
 VU1Model_CodeEnd:

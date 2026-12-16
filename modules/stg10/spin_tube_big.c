@@ -27,9 +27,15 @@ extern NJS_MODEL spin_tube_big_lining_model;
 /* the inner tube's turn about z each step, which work->timer adds up */
 #define TURN_STEP 0x200
 
+#if REGION <= REGION_JAPAN
 /* the lining's flags in the collision world: ground that players grip more
  * than most */
 #define LINING_FLAGS WORLD_GRIP_HIGH
+#else
+/* the lining's flags in the collision world: a flag that Japan's world.h
+ * doesn't name, where Japan's lining was WORLD_GRIP_HIGH */
+#define LINING_FLAGS 0x00800000
+#endif
 
 /* the tube's sound, which plays from its first step until it is destroyed */
 #define SE_TUBE 286
@@ -155,10 +161,14 @@ static void spin_tube_big_turn(struct task *task)
     njInvertMatrix(NULL);
     njCalcPoint(NULL, &pos, &local);
     njPopMatrix(1);
+#ifdef NONMATCHING
+    zam_vec3_turn_z(TURN_STEP, &local, &turned);
+#else
     njPushMatrix(&_unit_matrix_);
     njRotateZ(NULL, TURN_STEP);
     njCalcVector(NULL, &local, &turned);
     njPopMatrix(1);
+#endif
     njSubVector(&turned, &local);
     njCalcVector(NULL, &turned, &force->speed);
     njPopMatrix(1);

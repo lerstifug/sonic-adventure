@@ -101,7 +101,13 @@ static void chaos_emerald_step(struct task *task)
 {
     struct task_work *work = task->work;
     struct emerald *emerald = task->extra;
+#ifdef NONMATCHING
+    /* inlined njSubVector exposes -Werror=maybe-uninitialized on to when GCC
+     * cannot prove work->mode stays within the handled enum values */
+    NJS_POINT3 to = {0.0F, 0.0F, 0.0F};
+#else
     NJS_POINT3 to;
+#endif
     NJS_POINT3 way;
     Float distance;
     Float scale;
@@ -218,8 +224,15 @@ void chaos_emerald_return_all(void)
 
     for (i = 0; i < EMERALD_SLOTS; i++) {
         task = chaos_emerald_slots[i];
+#if REGION <= REGION_JAPAN
         if (task != NULL && task->work->mode != EMERALD_SHRINK) {
             task->work->mode = EMERALD_RETURN;
         }
+#else
+        if (task != NULL && task->work != NULL &&
+            task->work->mode != EMERALD_SHRINK) {
+            task->work->mode = EMERALD_RETURN;
+        }
+#endif
     }
 }

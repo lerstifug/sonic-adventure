@@ -21,6 +21,9 @@
 #include "progress/progress.h"
 #include "stage/stage.h"
 #include "system/frame.h"
+#if REGION > REGION_JAPAN
+#include "system/language.h"
+#endif
 #include "system/loader.h"
 #include "system/math.h"
 #include "system/task.h"
@@ -431,12 +434,72 @@ static struct walker_kind walker_kinds[6] = {
      WALKER_SHAPE(5.0F, 2.0F, 4.0F)},
 };
 
+#if REGION <= REGION_JAPAN
 /* each character's message file, by character number. Eggman and Tikal have
  * none */
 static char *message_files[CHARACTER_COUNT] = {
     "ss_mes_s.bin", NULL,           "ss_mes_m.bin", "ss_mes_k.bin",
     NULL,           "ss_mes_a.bin", "ss_mes_e.bin", "ss_mes_b.bin",
 };
+#else
+#define TEXT_1_LENGTH 14
+#define TEXT_2_LENGTH 14
+#define TEXT_3_LENGTH 14
+#define TEXT_4_LENGTH 14
+#define TEXT_5_LENGTH 14
+#define TEXT_6_LENGTH 14
+#define TEXT_7_LENGTH 14
+#define TEXT_8_LENGTH 14
+#define TEXT_9_LENGTH 14
+#define TEXT_10_LENGTH 14
+#define TEXT_11_LENGTH 14
+#define TEXT_12_LENGTH 14
+#define TEXT_13_LENGTH 14
+#define TEXT_14_LENGTH 14
+#define TEXT_15_LENGTH 14
+#define TEXT_16_LENGTH 14
+#define TEXT_17_LENGTH 14
+#define TEXT_18_LENGTH 14
+#define TEXT_19_LENGTH 14
+#define TEXT_20_LENGTH 14
+#define TEXT_21_LENGTH 14
+#define TEXT_22_LENGTH 14
+#define TEXT_23_LENGTH 14
+#define TEXT_24_LENGTH 14
+#define TEXT_25_LENGTH 14
+#define TEXT_26_LENGTH 14
+#define TEXT_27_LENGTH 14
+#define TEXT_28_LENGTH 14
+#define TEXT_29_LENGTH 14
+#define TEXT_30_LENGTH 14
+#define TEXT_31_LENGTH 14
+#define TEXT_32_LENGTH 14
+#define TEXT_33_LENGTH 14
+#define TEXT_34_LENGTH 14
+#define TEXT_35_LENGTH 14
+#include "adv00/crowd/text.inc"
+
+/* each character's message file in each text language, by character number.
+ * the Last Story's file takes Eggman's place, and Tikal has none */
+#define MESSAGE_FILE_LAST_STORY CHARACTER_EGGMAN
+static char *message_files[TEXT_LANGUAGES][CHARACTER_COUNT] = {
+    {TEXT_1, TEXT_2, TEXT_3, TEXT_4, NULL, TEXT_5, TEXT_6, TEXT_7},
+    {TEXT_8, TEXT_9, TEXT_10, TEXT_11, NULL, TEXT_12, TEXT_13, TEXT_14},
+    {TEXT_15, TEXT_16, TEXT_17, TEXT_18, NULL, TEXT_19, TEXT_20, TEXT_21},
+    {TEXT_22, TEXT_23, TEXT_24, TEXT_25, NULL, TEXT_26, TEXT_27, TEXT_28},
+    {TEXT_29, TEXT_30, TEXT_31, TEXT_32, NULL, TEXT_33, TEXT_34, TEXT_35},
+};
+
+/* the field's script table in each text language, which
+ * station_square_messages_load hands to script_set_table */
+static struct script_row *script_tables[TEXT_LANGUAGES] = {
+    (struct script_row *)station_square_script_table[TEXT_JAPANESE],
+    (struct script_row *)station_square_script_table[TEXT_ENGLISH],
+    (struct script_row *)station_square_script_table[TEXT_FRENCH],
+    (struct script_row *)station_square_script_table[TEXT_SPANISH],
+    (struct script_row *)station_square_script_table[TEXT_GERMAN],
+};
+#endif
 
 /* a route walker's shapes: its kind's capsule, copied in by
  * walker_start_walking, and a flat cylinder of the same radius */
@@ -506,15 +569,25 @@ void station_square_messages_load(void)
     struct task *task;
     struct crowd *crowd;
 
+#if REGION <= REGION_JAPAN
     message_file = event_flags[FLAG_LAST_STORY]
                        ? "ss_mes_l.bin"
                        : message_files[get_character()];
+#else
+    message_file = event_flags[FLAG_LAST_STORY]
+                       ? message_files[text_language][MESSAGE_FILE_LAST_STORY]
+                       : message_files[text_language][get_character()];
+#endif
     if (loader_read_file(message_file, &field_messages) != -1) {
         script_set_lines_table(field_messages.table);
     } else {
         script_set_lines_table(NULL);
     }
+#if REGION <= REGION_JAPAN
     script_set_table((struct script_row *)station_square_script_table);
+#else
+    script_set_table(script_tables[text_language]);
+#endif
     if ((task = task_create(0, 1, crowd_step)) != NULL) {
         crowd = heap_calloc(1, sizeof(struct crowd));
         if (crowd) {
@@ -571,12 +644,14 @@ static struct task *crowd_route_create(int act)
         size = walk_routes[act].count * sizeof(struct walk_point);
         /* the points take whole sectors, as loader_read_file reads them */
         alloc = size / SECTOR_SIZE;
+#if REGION <= REGION_JAPAN
         /* @hack redundant: a jump to the next line, which has SHC load
          * SECTOR_SIZE into R2 ahead of size's multiply (MOV.W at 0x0c90ff86);
          * without it, SHC loads it into R3 partway through the multiply, and 8
          * of 100 words differ */
         goto round_partial;
     round_partial:
+#endif
         alloc += size % SECTOR_SIZE ? 1 : 0;
         /* @hack redundant: a never-run test of size, which keeps the image's
          * operand order in the test of size % SECTOR_SIZE and heap_alloc's
@@ -624,6 +699,12 @@ static struct task *crowd_route_create(int act)
                         return task;
                     } else {
                         task_destroy(task);
+#ifdef NONMATCHING
+                        /* repairs the second frees the tag below
+                         * names: task_destroy has freed route and points,
+                         * so this side returns here */
+                        return NULL;
+#endif
                     }
                 }
             }
@@ -1328,6 +1409,15 @@ static Bool walker_update(struct task *task)
             return TRUE;
         }
     } else {
+#if REGION > REGION_JAPAN
+        /* @hack redundant: a dead use of radius. SHC 5.1 then deals radius
+         * in FR15, as the image does at 0x0c910324; without it, 7 of 107
+         * words differ */
+        if (0) {
+            /* NOLINTNEXTLINE(clang-diagnostic-self-assign) */
+            radius = radius;
+        }
+#endif
         reach = radius + GO_GAP;
         if (work->distance2 > reach * reach) {
             walker->next_move = MOVE_WALK;
@@ -1638,6 +1728,56 @@ static void walker_wait(struct task *task)
     }
 }
 
+#ifdef NONMATCHING
+/* a walking walker's place, heading and frame as the second picture's pass
+ * draws them. walker_walk turns the walker toward its target, moves it and
+ * steps its motion on a frame's first step alone, ahead of the draw: the
+ * first picture showed that step, and the next first picture shows the
+ * next. so the pass draws the walker half the next step on, as walker_walk
+ * would take it: half its turn, and half its move and frame along the
+ * heading it turns to. a frame the next step would start over stays as it
+ * is. the pass puts the work back after its draw, and changes no place */
+static void walker_halfway(struct walker_work *work, struct walker *walker)
+{
+    struct walker_place *place = walker->place;
+    struct walker_place *aim = place;
+    struct walker_place aimed;
+    struct walker_move *move = &walker->kind->moves[MOVE_WALK];
+    struct walk_point *points = work->points;
+    int point = place->point;
+    int next;
+    Float step = walker->kind->speed * WALK_STRIDE * place->pace * 0.5F;
+    Float frame = work->frame + (place->pace * move->speed * MOVE_TIME * 0.5F);
+    Angle turn;
+    Float sine;
+    Float cosine;
+
+    /* walker_walk's own test. where the walker has passed its point and
+     * walk_next_point finds none past it, the next step turns it back at the
+     * route's end with no move and no frame, so the pass draws it as the
+     * frame left it. where it finds one, the step aims the walker at that
+     * point in its lane ahead of the turn, so the pass turns a copy of the
+     * place aimed there */
+    if ((place->way == 1 && !(points[point].along > place->along)) ||
+        (place->way != 1 && !(place->along > points[point].along))) {
+        if ((next = walk_next_point(point, place->way, work->count)) < 0) {
+            return;
+        }
+        aimed = *place;
+        walk_point_at_lane(&aimed.target, &points[next], place->lane);
+        aim = &aimed;
+    }
+    turn = walker_turn(&work->pos, aim, work->ang_y);
+    _builtin_fsca(work->ang_y + turn, &sine, &cosine);
+    work->pos.x -= step * cosine;
+    work->pos.z += step * sine;
+    work->ang_y += turn / 2;
+    if (frame <= (Float)move->motion->nbFrame - 1.0F) {
+        work->frame = frame;
+    }
+}
+
+#endif
 /* draw the walker and its shadow, blending between moves, on a frame's first
  * step only. it draws nothing out of view, beyond the walker's reach, or while
  * an event has control and FLAG_CROWD_IN_EVENT is clear */
@@ -1671,6 +1811,12 @@ static void walker_draw(struct task *task)
      * (MOV.L @(32,R12),R12 at 0x0c91166a); through work, 98 of 145 words
      * differ */
     drawn = WALKER(task);
+#ifdef NONMATCHING
+    if (present_drawing(task) && walker->move == MOVE_WALK &&
+        walker->next_move == MOVE_WALK) {
+        walker_halfway(drawn, walker);
+    }
+#endif
     njTranslateV(NULL, &drawn->pos);
     shadow_draw_person(kind->shape.radius);
     njTranslate(NULL, 0.0F, kind->lift, 0.0F);

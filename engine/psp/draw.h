@@ -17,7 +17,8 @@
 extern "C" {
 #endif
 
-/* a strip's corner: its texture's place in 255ths, its color as RGBA in
+/* a strip's corner: its texture's place in 255ths (on the PSP unsigned,
+ * 128 sides on: sa1/walk.h's walk_corner_uv), its color as RGBA in
  * memory, and its point in the space psp_draw_place's matrix carries to the
  * view's */
 struct psp_corner {
@@ -57,9 +58,12 @@ struct psp_state {
 };
 
 /* open a picture's commands, over a screen cleared. commands left open by a
- * picture the game gave no records for end undrawn. it returns 0 where no
+ * picture the game gave no records for end undrawn. wide is nonzero where
+ * the game draws the picture at 16:9, whose place then takes the screen's
+ * whole width, else 4:3's middle. the backend's sa_present_begin, which
+ * hands a host's raster the aspect, never runs here. it returns 0 where no
  * raster is open */
-int psp_picture_open(void);
+int psp_picture_open(int wide);
 /* the screen the strips after it project onto: a view's point shows at
  * center + focal * (x, y) / z, in the picture's own 640 by 480 */
 void psp_draw_screen(float focal_x, float focal_y, float center_x,
@@ -106,6 +110,16 @@ float psp_draw_reach(void);
 uint32_t psp_texture_load(uint32_t global_index, const char *name,
                           uint32_t file);
 void psp_texture_free(uint32_t texture);
+/* make the raster's texture of a PVRT chunk in memory, as a PVM the game
+ * loads holds it. it returns 0 where the raster can't, or where the heap
+ * would keep less than the game's room for what it loads next: that
+ * texture is then made at its first draw (engine/psp/textures.cpp) */
+uint32_t psp_texture_chunk(const void *pvrt);
+/* free a texture at the open picture's end: a texture of the game's own
+ * texels, which the game releases and makes again between a picture's draws
+ * and its end, as the story's recap does its text each picture, which the
+ * picture's draws still name */
+void psp_texture_free_later(uint32_t texture);
 /* make the raster's texture of texels the game made in memory, as a PVR's
  * chunk holds them under its pixel format and layout. 0 where the raster
  * reads no such format or has no memory */
@@ -166,6 +180,9 @@ struct ps2_vu_shade {
     float add[4];   /* and what adds to each, of 255 */
     /* a highlight takes each corner's offset, not the palette's */
     int corner_offsets;
+    /* an env map's: each corner's u and v are its normal's, turned by the
+     * model's matrix to view space, as the walk's (model.vsm) */
+    int env;
 };
 float *ps2_vu_open(const struct psp_state *state, const struct ps2_vu_shade *shade);
 /* a batch of count corners as ps2_vu_open's room holds them, from the
@@ -174,14 +191,23 @@ float *ps2_vu_open(const struct psp_state *state, const struct ps2_vu_shade *sha
  * them up */
 void ps2_vu_batch(const struct psp_state *state, const struct ps2_vu_shade *shade, const float *corners,
                   uint32_t count);
+/* a meshset's batches as ps2_vu_batch's, under one state and shade: its
+ * state and head made once, and its batches one draw of the picture's,
+ * which its sort applies once. ps2_vu_set_open takes the most batches to
+ * come, and 0 where the raster can't keep them, which the caller then
+ * sends by ps2_vu_batch; ps2_vu_set_close ends them */
+int ps2_vu_set_open(const struct psp_state *state, const struct ps2_vu_shade *shade, uint32_t batches);
+void ps2_vu_set_batch(const float *corners, uint32_t count);
+void ps2_vu_set_close(void);
 /* corners ps2_vu_batch sent: the raster frees them, from malloc, once no
  * command it sent reads them */
 void ps2_vu_release(void *corners);
 /* as ps2_vu_batch, for a batch that blends: it waits for the picture's sort
- * of the blends at depth, the depth of its middle. 0 where the raster can't
- * keep it, which the caller draws as before */
+ * of the blends at depth, the depth of its middle. offset_pass adds its
+ * palette's offset over it by a second pass, untextured. 0 where the raster
+ * can't keep it, which the caller draws as before */
 int ps2_vu_batch_later(float depth, const struct psp_state *state, const struct ps2_vu_shade *shade,
-                       const float *corners, uint32_t count);
+                       const float *corners, uint32_t count, int offset_pass);
 void ps2_vu_close(uint32_t count);
 /* the palette a batch lights by: 256 entries, each a color and an offset,
  * ARGB, the colors' every second word from colors and the offsets' from

@@ -226,11 +226,15 @@ static void lion_dust_ring(NJS_POINT3 *point, struct task_work *work,
     /* the step between puffs, in whole degrees */
     /* NOLINTNEXTLINE(bugprone-integer-division) */
     step = (360 / count) * ANGLE_PER_DEGREE;
+#ifdef NONMATCHING
+    zam_vec3_place_y(&work->pos, work->ang.y, point, &center);
+#else
     njPushMatrix(&_unit_matrix_);
     njTranslateV(NULL, &work->pos);
     TURN(njRotateY, work->ang.y);
     njCalcPoint(NULL, point, &center);
     njPopMatrix(1);
+#endif
     ang = work->ang.y;
     for (; count--; ang += step) {
         Float cosine;
@@ -345,11 +349,15 @@ static void lion_slam(int right, struct task_work *work)
     *at++ = *y;
     *at = *z;
     sound_play(SE_SLAM, 0, 0, 0);
+#ifdef NONMATCHING
+    zam_vec3_place_y(&work->pos, work->ang.y, &point.point, &point.point);
+#else
     njPushMatrix(&_unit_matrix_);
     njTranslateV(NULL, &work->pos);
     TURN(njRotateY, work->ang.y);
     njCalcPoint(NULL, &point.point, &point.point);
     njPopMatrix(1);
+#endif
     quake_start(&point.point, lion_slam_reach, lion_quake_speed);
     distance = njDistanceP2P(&player_work[0]->pos, &point.point);
     if (distance <= lion_slam_reach && player_work[0]->pos.y < point.point.y &&
@@ -690,6 +698,15 @@ static void lion_draw(struct task *task)
     struct task_work *work = task->work;
     int phase;
 
+#ifdef NONMATCHING
+    /* the parts this draws, which lion_run moves after its call of this,
+     * on each step. lion_run calls this first, so the one call serves the
+     * step and the callback both. it comes ahead of the returns below, so
+     * that each step makes it */
+    present_read(task, &PARTS(work)->left,
+                 (Uint8 *)(&PARTS(work)->middle + 1) -
+                     (Uint8 *)&PARTS(work)->left);
+#endif
     if (placement_try_leave_by(task, RANGE)) {
         return;
     }
@@ -701,7 +718,12 @@ static void lion_draw(struct task *task)
         phase = 0;
     }
     if (phase) {
+#if REGION <= REGION_JAPAN
         uv_shift_use(lion_shifts[phase - 1], 2);
+#else
+        /* the phase's two shifts, counted along the whole table */
+        uv_shift_use(&lion_shifts[0][(phase - 1) * 2], 2);
+#endif
     }
     casino_set_texture(CASINO_TEXTURES_ACTS_12);
     njPushMatrix(NULL);

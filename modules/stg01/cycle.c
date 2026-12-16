@@ -5,6 +5,9 @@
 
 #include "stage/stage.h"
 #include "stg01/cycle.h"
+#ifdef NONMATCHING
+#include "system/frame.h"
+#endif
 #include "system/task.h"
 
 extern NJS_OBJECT beach_act0_sand_object_0;
@@ -235,6 +238,34 @@ void beach_act0_wave_step(struct task *task)
         work->scl.z = 1.0F;
         break;
     case CYCLE_RUN:
+#ifdef NONMATCHING
+        /* act 0's cycles step behind the land, which draws their materials
+         * on a frame's first step: it shows each texture as the step ahead
+         * of that one left it. a split frame is a frame of play shown as
+         * two pictures. its second follows the frame's last step, so a wave
+         * texture, held for five steps, would show in four pictures and in
+         * six by turns. present_found has that picture draw each material
+         * as this step finds it, and the texture shows in five. the sand's
+         * holds two steps and shows in two pictures either way. the cycles
+         * of acts 1 and 2 step ahead of the land, which so draws what their
+         * last step left */
+        if (frame_split && frame_step != 0) {
+            struct cycle_entry *entry = VARS(work)->entries;
+            int i;
+            int j;
+
+            present_untimed(TRUE);
+            for (i = 0; i < VARS(work)->count; i++, entry++) {
+                for (j = 0; j < entry->count; j++) {
+                    NJS_MATERIAL *material =
+                        &entry->object->model->mats[entry->materials[j]];
+
+                    present_found(&material->attr_texId, sizeof(Uint32));
+                }
+            }
+            present_untimed(FALSE);
+        }
+#endif
         beach_cycle_advance(task);
         return;
     case CYCLE_STILL:
@@ -258,11 +289,17 @@ void beach_act1_wave_step(struct task *task)
         task->destructor = beach_cycle_destroy;
         task->draw = beach_cycle_advance;
         work->mode = CYCLE_RUN;
+#ifdef NONMATCHING
+        /* start act 1's wave cycle on its own texture family instead of
+         * walking through water textures first */
+        work->tick = ACT1_WAVE;
+#else
         /* los_wt04, the water's fifth texture. past the water cycle's twelve,
          * act 1's texlist holds los_wt12 and los_wt13, at 69 and 70. the tick
          * counts up through them into the waves' own textures, and cycles
          * there */
         work->tick = ACT1_WATER + 4;
+#endif
         VARS(work)->entries = beach_act1_wave_cycles;
         VARS(work)->count = ENTRIES(beach_act1_wave_cycles);
         VARS(work)->textures = WAVE_TEXTURES;
@@ -323,9 +360,15 @@ void beach_act1_water_step(struct task *task)
         task->destructor = beach_cycle_destroy;
         task->draw = beach_cycle_advance;
         work->mode = CYCLE_RUN;
+#ifdef NONMATCHING
+        /* start act 1's water cycle on its own texture family instead of
+         * walking through sand textures first */
+        work->tick = ACT1_WATER;
+#else
         /* the sand's first texture. the tick counts up through the sand's
          * textures into the water's own, and cycles there */
         work->tick = ACT1_SAND;
+#endif
         VARS(work)->entries = beach_act1_water_cycles;
         VARS(work)->count = ENTRIES(beach_act1_water_cycles);
         VARS(work)->textures = WATER_TEXTURES;
@@ -428,6 +471,7 @@ void beach_act2_water_step(struct task *task)
     }
 }
 
+#if REGION <= REGION_JAPAN
 /* the task's draw, which its step calls too. once every entries[0].delay
  * calls, work->tick moves to the cycle's next texture. each call sets every
  * entry's materials to work->tick. as the draw, it runs while the game is
@@ -460,6 +504,40 @@ static void beach_cycle_advance(struct task *task)
         }
     }
 }
+#else
+/* the task's draw, which its step calls too. once every entries[0].delay
+ * calls, work->tick moves to the cycle's next texture. each call sets every
+ * entry's materials to work->tick. as the draw, it runs while the game is
+ * paused, and then does nothing */
+static void beach_cycle_advance(struct task *task)
+{
+    struct task_work *work = task->work;
+    struct cycle_entry *entries = VARS(work)->entries;
+    struct cycle_entry *entry;
+    NJS_OBJECT *object;
+    int i;
+    int j;
+
+    if (!stage_paused()) {
+        work->timer++;
+        if (work->timer == entries->delay) {
+            work->tick++;
+            if (work->tick >= VARS(work)->textures + entries->first) {
+                work->tick = entries->first;
+            }
+            work->timer = 0;
+        }
+        for (i = 0; i < VARS(work)->count; i++) {
+            entry = &entries[i];
+            object = entry->object;
+            for (j = 0; j < entry->count; j++) {
+                object->model->mats[entry->materials[j]].attr_texId =
+                    work->tick;
+            }
+        }
+    }
+}
+#endif
 
 static void beach_cycle_destroy(struct task *task)
 {

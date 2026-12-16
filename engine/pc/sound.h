@@ -21,6 +21,8 @@
 #if defined(SA_SMALL) && defined(_EE)
 /* the PS2's sound effects on the SPU2's own voices (engine/ps2/SOUND.md) */
 #include "sa1snd.h"
+/* and sound memory held as its banks (Sound::memory_) */
+#define PC_SOUND_BANKS 1
 #endif
 
 namespace pc {
@@ -312,7 +314,29 @@ private:
     void spu_reverb();
 #endif
 
+    /* sound memory, the AICA's 2 MB as one block. the PS2 holds it as its
+     * banks instead, each in a block of its own (PC_SOUND_BANKS), and a
+     * programs bank whose samples went to the SPU2 keeps only its tables:
+     * a sample's bytes there are the mixer's alone, for a note the SPU2 had
+     * no voice for, which plays silent. the heap had no room for the 2 MB
+     * in Sky Deck and Station Square, of which the samples took 1.1 MB */
     uint8_t *memory_ = nullptr;
+#ifdef PC_SOUND_BANKS
+    struct BankBytes {
+        uint32_t from, to, kept; /* its place, and the bytes data holds */
+        uint8_t *data;
+    };
+    static constexpr uint32_t BANK_BYTES = 96;
+    BankBytes banks_[BANK_BYTES] = {};
+    uint32_t bank_count_ = 0; /* the newest last */
+    void hold(uint32_t address, uint32_t bytes, uint8_t *data);
+    void hold_only(uint32_t address, uint32_t kept);
+#endif
+    /* the bytes at address in sound memory: bytes becomes how many of
+     * those asked lie there in a row, and none past them is read */
+    const uint8_t *span(uint32_t address, uint32_t &bytes) const;
+    /* a sample's byte at address, 0 where none lies there */
+    uint8_t sample_byte(uint32_t address) const;
     uint8_t *bytes_ = nullptr;
     Entry *queue_ = nullptr;
     /* submit and push move the tails, and drain moves the heads */

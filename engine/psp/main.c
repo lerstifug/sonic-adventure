@@ -177,6 +177,8 @@ void native_vsync(void)
     if (native_pace) {
         native_pace();
     }
+    /* the live pad, once a vsync, as runner.c and the PS2's main.c read it */
+    native_pads_vsync();
     if (vsync_function) {
         vsync_function();
     }
@@ -541,6 +543,15 @@ static int take_target(const char *name, const char *value)
     }
     if (!strcmp(name, "act")) {
         native_target_act = atoi(value);
+        return 1;
+    }
+    /* a character and a section of its story, as engine/sa1's
+     * sa1_story_begin takes them */
+    if (!strcmp(name, "story")) {
+        if (sscanf(value, "%d %d", &native_target_story,
+                   &native_target_section) != 2) {
+            native_target_story = -1;
+        }
         return 1;
     }
     if (!strcmp(name, "vsyncs")) {

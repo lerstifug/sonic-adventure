@@ -774,12 +774,16 @@ static void eggman_draw(struct task_work *work, struct task_motion *motion,
     njPushMatrix(NULL);
     offset.x = offset.z = 0.0F;
     offset.y = record->consts.height * 0.5F;
+#ifdef NONMATCHING
+    zam_vec3_turn_yxz(work->ang.x, -work->ang.y, work->ang.z, &offset, &pos);
+#else
     njPushMatrix(&_unit_matrix_);
     TURN(njRotateZ, work->ang.z);
     TURN(njRotateX, work->ang.x);
     TURN(njRotateY, -work->ang.y);
     njCalcVector(NULL, &offset, &pos);
     njPopMatrix(1);
+#endif
     pos.x += work->pos.x;
     pos.y += work->pos.y;
     pos.z += work->pos.z;
@@ -896,10 +900,15 @@ static Bool eggman_follow_event(struct task_work *work,
     struct event_work *event = work->event;
 
     switch (event->action) {
+#if REGION <= REGION_JAPAN
     case EVENT_ACTION_DONE:
+#endif
     case EVENT_ACTION_RUN:
     case EVENT_ACTION_MOVE:
     case EVENT_ACTION_PUSH:
+#if REGION > REGION_JAPAN
+    case EVENT_ACTION_DONE:
+#endif
         work->flags |= PLAYER_EVENT_DRIVEN;
         break;
     case EVENT_ACTION_TURN_TO:

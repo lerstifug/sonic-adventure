@@ -146,6 +146,16 @@ template <typename C> C between(const C &a, const C &b, float part)
 
     made.u = static_cast<decltype(made.u)>(a.u + (b.u - a.u) * part);
     made.v = static_cast<decltype(made.v)>(a.v + (b.v - a.v) * part);
+    /* a strip's u and v are the engine's, unsigned (sa1/walk.h) */
+    if constexpr (sizeof made.u == 2) {
+        float au = static_cast<uint16_t>(a.u), bu = static_cast<uint16_t>(b.u);
+        float av = static_cast<uint16_t>(a.v), bv = static_cast<uint16_t>(b.v);
+
+        made.u = static_cast<decltype(made.u)>(
+            static_cast<uint16_t>(au + (bu - au) * part + 0.5F));
+        made.v = static_cast<decltype(made.v)>(
+            static_cast<uint16_t>(av + (bv - av) * part + 0.5F));
+    }
     made.x = a.x + (b.x - a.x) * part;
     made.y = a.y + (b.y - a.y) * part;
     made.z = a.z + (b.z - a.z) * part;
@@ -1036,6 +1046,7 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear,
     r.walking = false;
     r.screen[0] = 0.0F;
     sceGuTexScale(1.0F, 1.0F);
+    sceGuTexOffset(0.0F, 0.0F);
     sceGuFrontFace(GU_CCW);
     sceGuDisable(GU_ALPHA_TEST);
     /* the picture's own color shows where nothing drew: a plane at the
@@ -1073,6 +1084,7 @@ bool psp_submit(const PictureUniform &picture, uint32_t clear,
         if (!r.later.empty()) {
             draw_later(r);
             sceGuTexScale(1.0F, 1.0F);
+            sceGuTexOffset(0.0F, 0.0F);
             sceGuFrontFace(GU_CCW);
             sceGuDisable(GU_ALPHA_TEST);
             sceGuSetMatrix(GU_PROJECTION, &project);
@@ -1365,13 +1377,14 @@ bool Raster::read(uint32_t, void *)
 }
 
 /* draw.h's calls, for the PSP's model walk */
-extern "C" int psp_picture_open(void)
+extern "C" int psp_picture_open(int wide)
 {
     Held &r = held;
 
     if (!r.opened) {
         return 0;
     }
+    r.wide = wide != 0;
     open_list(r);
     return 1;
 }
@@ -1426,6 +1439,10 @@ extern "C" void psp_draw_state(const psp_state *state)
     }
     if (all) {
         sceGuTexScale(32768.0F / 255.0F, 32768.0F / 255.0F);
+        /* a strip's u and v lie 128 sides on (sa1/walk.h's
+         * walk_corner_uv): the offset takes them back, so a texture that
+         * clamps clamps at its own edges */
+        sceGuTexOffset(-128.0F, -128.0F);
     }
     if (all || s.blend != was.blend || s.src != was.src || s.dst != was.dst) {
         if (s.blend != 0) {
@@ -1685,6 +1702,11 @@ extern "C" void psp_texture_free(uint32_t texture)
 {
     end_list(held);
     free_texture(held, texture);
+}
+
+extern "C" void psp_texture_free_later(uint32_t texture)
+{
+    psp_texture_free(texture);
 }
 
 /* a texture of texels the game made in memory, as a PVR's chunk holds them:

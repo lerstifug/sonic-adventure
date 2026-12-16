@@ -9,11 +9,20 @@
  * call alone.
  *
  * the walk keeps njModelE.c's float operations in their order. so from the
- * same state it sends the tile accelerator the same words. it writes the
- * points through the store queues as njEasyCalcModel does. so the queues
- * hold what njEasyCalcModel leaves in them. a word a header or vertex leaves
- * unwritten sends what its queue holds. it departs from njModelE.c in these
- * ways:
+ * same state it sends the tile accelerator the same words, but where a
+ * departure below says otherwise. it writes the points through the store
+ * queues as njEasyCalcModel does. so the queues hold what njEasyCalcModel
+ * leaves in them. a word a header or vertex leaves unwritten sends what its
+ * queue holds. it departs from njModelE.c in these ways:
+ * - easy_clip takes the reciprocals of the screen's scales by FSRRA, where
+ *   njModelE.c divides by FDIV. FSRRA's reciprocal lies within 2^-21 of the
+ *   exact one, by the SH-4 manual. so a cut's x and y may lie that fraction
+ *   of their distance from the screen's center off njModelE.c's.
+ * - easy_clip takes a crossing's fraction of its edge by SH4ZAM's
+ *   shz_divf_fsrra, FSRRA of the divisor's square, where njModelE.c divides
+ *   by FDIV. the fraction lies within 2^-21 of the quotient, so a
+ *   crossing's x, y, u, v and intensity may lie that share of the edge's
+ *   off njModelE.c's.
  * - an opaque untextured meshset's header takes its material's alpha.
  *   njModelE.c's can take an uninitialized alpha, as its @bug tag says.
  * - a clip left with fewer than three corners, which only a NaN z leaves,
@@ -28,6 +37,7 @@
 #include <ninja.h>
 #include <sg_xpt.h>
 #include <sh4zam/shz_mem.h>
+#include <sh4zam/shz_scalar.h>
 #include <sh4zam/shz_vector.h>
 
 #include "batch.h"
@@ -90,8 +100,11 @@ struct sa1_easy_header {
  * near stays 0. njSetEasyLightIntensity sets the light's intensity, negated,
  * and its ambient. tint is the light's color, which a textured meshset's
  * header takes. a translucent one leaves its material's alpha there for
- * later draws. points is Ninja's vertex buffer, whose 32-byte lines the draw
- * writes whole */
+ * later draws. points is Ninja's vertex buffer, which starts on 32 bytes, as
+ * batch.h's zam_xmtrx_project_lit_points asks. the draw writes the buffer's
+ * 32-byte lines whole: past an odd count's last point, the 16 bytes that end
+ * its line. src/main.c gives Ninja a buffer on 32 bytes, of 64 bytes a
+ * point */
 struct sa1_live_easy {
     NJS_VECTOR light;
     Float negative_diffuse;
@@ -116,8 +129,7 @@ easy_project(const NJS_MODEL *model, const struct sa1_live_easy *state)
 
     return zam_xmtrx_project_lit_points(
         &model->points->x, &model->normals->x, model->nbPoint, &state->screen,
-        shz_vec4_init(turned.x * diffuse, turned.y * diffuse,
-                      turned.z * diffuse, state->ambient),
+        shz_vec3_vec4(shz_vec3_scale(turned, diffuse), state->ambient),
         state->points);
 }
 
@@ -163,14 +175,15 @@ ALWAYS_INLINE Bool easy_direct(const struct sa1_easy_point *p)
     return p->reciprocal_z > 0.0F && p->reciprocal_z < 1.0F;
 }
 
-/* twice triangle a, b, c's signed area on the screen. easy_polygons sends an
- * unclipped triangle or quad only where its first three points' area is
- * negative */
+/* twice triangle a, b, c's signed area on the screen, SH4ZAM's cross of b
+ * less a with c less b. easy_polygons sends an unclipped triangle or quad
+ * only where its first three points' area is negative */
 ALWAYS_INLINE Float easy_area(const struct sa1_easy_point *a,
                               const struct sa1_easy_point *b,
                               const struct sa1_easy_point *c)
 {
-    return ((b->x - a->x) * (c->y - b->y)) - ((b->y - a->y) * (c->x - b->x));
+    return shz_vec2_cross(shz_vec2_init(b->x - a->x, b->y - a->y),
+                          shz_vec2_init(c->x - b->x, c->y - b->y));
 }
 
 /* a triangle's corner in easy_clip. easy_corner recovers its place in view
@@ -193,7 +206,7 @@ ALWAYS_INLINE void easy_corner(struct sa1_easy_corner *corner,
     corner->x = p->x;
     corner->y = p->y;
     corner->reciprocal_z = p->reciprocal_z;
-    corner->view_z = 1.0F / p->reciprocal_z;
+    corner->view_z = shz_invf(p->reciprocal_z);
     corner->view_x = (p->x - state->screen.cx) * corner->view_z * inverse_x;
     corner->view_y = (p->y - state->screen.cy) * corner->view_z * inverse_y;
     corner->intensity = p->intensity;
@@ -216,20 +229,40 @@ easy_send_corner(struct sa1_easy_vertex *sq, Uint32 control,
  * the triangle's edges cross z = 1 too, whose 1/z is 1. a fourth corner goes
  * before the third, so that the strip's two triangles cover the part. uv
  * holds a's, b's and c's coordinates where textured. the crossings take
- * them in units of 1/256. the clip culls nothing, and sends nothing where
- * no corner lies beyond z = 1. return the address past the last vertex */
+ * them in units of 1/256. a crossing's numbers move from its edge's start
+ * toward its end by SH4ZAM's shz_lerpf, t * (b - a) + a, njModelE.c's
+ * product and sum. the clip culls nothing, and sends nothing where no corner
+ * lies beyond z = 1. return the address past the last vertex. state's scales
+ * lie above 0, the screen's distance times an aspect of 1 or 16:9's 3/4, so
+ * SH4ZAM's shz_invf_fsrra, FSRRA of a scale's square, gives its reciprocal */
+/* cached reciprocals of state->screen's scales for easy_clip */
+static struct {
+    Float scale_x, scale_y;
+    Float inv_x, inv_y;
+} easy_inv_cache;
+
 ALWAYS_INLINE struct sa1_easy_vertex *
 easy_clip(struct sa1_easy_vertex *sq, const struct sa1_easy_point *a,
           const struct sa1_easy_point *b, const struct sa1_easy_point *c,
           Bool textured, const NJS_COLOR *uv, const struct sa1_live_easy *state)
 {
-    Float inverse_x = 1.0F / state->screen.scale_x;
-    Float inverse_y = 1.0F / state->screen.scale_y;
+    Float inverse_x;
+    Float inverse_y;
     struct sa1_easy_corner in[3];
     struct sa1_easy_corner out[4];
     int count = 0;
     int last = 2;
     int i;
+
+    if (state->screen.scale_x != easy_inv_cache.scale_x ||
+        state->screen.scale_y != easy_inv_cache.scale_y) {
+        easy_inv_cache.scale_x = state->screen.scale_x;
+        easy_inv_cache.scale_y = state->screen.scale_y;
+        easy_inv_cache.inv_x = shz_invf_fsrra(state->screen.scale_x);
+        easy_inv_cache.inv_y = shz_invf_fsrra(state->screen.scale_y);
+    }
+    inverse_x = easy_inv_cache.inv_x;
+    inverse_y = easy_inv_cache.inv_y;
 
     easy_corner(&in[0], a, textured, uv, 0, inverse_x, inverse_y, state);
     easy_corner(&in[1], b, textured, uv, 1, inverse_x, inverse_y, state);
@@ -243,20 +276,24 @@ easy_clip(struct sa1_easy_vertex *sq, const struct sa1_easy_point *a,
 
         if ((previous->view_z <= 1.0F) ^ (current->view_z <= 1.0F)) {
             struct sa1_easy_corner *cut = &out[count++];
-            Float t = (1.0F - previous->view_z) /
-                      (current->view_z - previous->view_z);
-            Float view_x =
-                previous->view_x + ((current->view_x - previous->view_x) * t);
-            Float view_y =
-                previous->view_y + ((current->view_y - previous->view_y) * t);
+            /* one end lies beyond z = 1 and the other not, so 1 less
+             * previous's z and the edge's z share a sign, and t is their
+             * sizes' quotient. the edge spans 2^-23 of z or more, and a view
+             * z under 2^63 in size keeps its square a normal float, as
+             * shz_divf_fsrra needs: an infinite z gives njModelE.c's 0 or
+             * NaN */
+            Float t = shz_divf_fsrra(shz_fabsf(1.0F - previous->view_z),
+                                     current->view_z - previous->view_z);
+            Float view_x = shz_lerpf(previous->view_x, current->view_x, t);
+            Float view_y = shz_lerpf(previous->view_y, current->view_y, t);
 
             cut->x = (view_x * state->screen.scale_x) + state->screen.cx;
             cut->y = (view_y * state->screen.scale_y) + state->screen.cy;
             cut->reciprocal_z = 1.0F;
-            cut->u = previous->u + ((current->u - previous->u) * t);
-            cut->v = previous->v + ((current->v - previous->v) * t);
-            cut->intensity = previous->intensity +
-                             ((current->intensity - previous->intensity) * t);
+            cut->u = shz_lerpf(previous->u, current->u, t);
+            cut->v = shz_lerpf(previous->v, current->v, t);
+            cut->intensity =
+                shz_lerpf(previous->intensity, current->intensity, t);
         }
         if (current->view_z > 1.0F) {
             out[count++] = *current;
@@ -400,7 +437,11 @@ easy_polygons(struct sa1_easy_vertex *sq, const NJS_MESHSET *meshset,
         const struct sa1_easy_point *v3 = size == 4 ? &points[index[3]] : v2;
         int k;
 
-        SHZ_PREFETCH(index + 2 * size);
+        /* the indices two polygons on, by address, as batch.h's look-ahead
+         * is: at the meshset's last polygon they lie past its indices,
+         * where C forms no pointer */
+        SHZ_PREFETCH(
+            (const void *)((uintptr_t)index + (2 * size * sizeof(*index))));
         if (near && !(easy_direct(v0) && easy_direct(v1) && easy_direct(v2) &&
                       easy_direct(v3))) {
             if (easy_direct(v0) || easy_direct(v1) || easy_direct(v2)) {
@@ -525,17 +566,23 @@ ALWAYS_INLINE void easy_set_header(const NJS_MATERIAL *material, Uint32 flags,
 /* open a polygon with color at the end of list, as the njStart functions
  * do. list is the translucent list where trans is TRUE, and the opaque one
  * otherwise. return the address of its first vertex */
-ALWAYS_INLINE struct sa1_easy_vertex *
-easy_open(Uint32 **list, Bool textured, Bool trans, const NJS_ARGB *color)
+ALWAYS_INLINE struct sa1_easy_vertex *easy_open(Uint32 **list, Bool textured,
+                                                Bool trans,
+                                                const NJS_ARGB *color,
+                                                Uint32 *last_qacr)
 {
     struct nj_parameterkm *header = &sa1_live_header;
     Uint32 at = (Uint32)*list;
+    Uint32 qacr = ZAM_SQ_AREA(at);
     struct sa1_easy_header *sq =
         (struct sa1_easy_header *)((at & ZAM_SQ_ADDRESS) | ZAM_SQ_BASE);
 
     sa1_live_sq_base = at & LIST_TOP;
-    ZAM_QACR0 = ZAM_SQ_AREA(at);
-    ZAM_QACR1 = ZAM_SQ_AREA(at);
+    if (qacr != *last_qacr) {
+        ZAM_QACR0 = qacr;
+        ZAM_QACR1 = qacr;
+        *last_qacr = qacr;
+    }
     sq->color.b = color->b;
     sq->color.g = color->g;
     sq->color.r = color->r;
@@ -563,6 +610,7 @@ ALWAYS_INLINE void sa1_easy_draw(const NJS_MODEL *model,
     const struct sa1_easy_point *points = state->points;
     int behind = easy_project(model, state);
     Bool near = behind != 0;
+    Uint32 last_qacr = ~0U;
     int left;
 
     if (behind == model->nbPoint) {
@@ -601,7 +649,7 @@ ALWAYS_INLINE void sa1_easy_draw(const NJS_MODEL *model,
             taken = &color;
         }
         list = trans ? &header->trans_polygon : &header->opaque_polygon;
-        sq = easy_open(list, textured, trans, taken);
+        sq = easy_open(list, textured, trans, taken, &last_qacr);
         SHZ_PREFETCH(meshset->meshes);
         if (textured) {
             sq = near ? easy_textured_near(sq, meshset, points, state)

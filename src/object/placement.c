@@ -98,7 +98,9 @@ static Bool change_asked = FALSE;
 /* TRUE once the manager has placed objects since MANAGER_INIT. until then,
  * a KIND_FIRST kind is placed at any distance */
 static Bool placed_once = FALSE;
+#if REGION <= REGION_JAPAN
 static int dat_8c1d722c = 0;
+#endif
 
 /* STG05's rubble.c takes it by name, and declares it itself: placement.h
  * can't, since its bounds are stage.h's. stage.h in placement.h would stop
@@ -260,9 +262,14 @@ static Sint8 placed_act;
  * its placement's cache set at every other placement. the two would then
  * evict each other. in reverse, a reach shares its placement's set at 4
  * placements at most, wherever the arrays lie. each reach lies in one line */
+/* sentinel range for placement_reaches meaning "read the full placement":
+ * negative finite float so testing reach->range < 0.0F compiles to a single
+ * FCMP/GT without an FPUL bitcast and survives -ffast-math */
+#define REACH_MARK (-1.0F)
+
 struct placement_reach {
-    NJS_POINT3 pos;
     Float range;
+    NJS_POINT3 pos;
 };
 static struct placement_reach placement_reaches[PLACEMENT_COUNT]
     __attribute__((aligned(sizeof(struct placement_reach))));
@@ -273,7 +280,7 @@ void placement_forget_reaches(void)
     int i;
 
     for (i = 0; i < PLACEMENT_COUNT; i++) {
-        placement_reaches[i].range = __builtin_inff();
+        placement_reaches[i].range = REACH_MARK;
     }
 }
 #endif
@@ -496,13 +503,15 @@ have_other:
             continue;
         }
 #ifdef NONMATCHING
-        /* the mark skips the test: an infinite range refuses a NaN point,
-         * which a KIND_ALWAYS kind places anyway. the mark is tested as ==,
-         * since this side calls __unordsf2 for != */
-        if (reach->range == __builtin_inff()) {
-        } else if (!in_range_or_near(&reach->pos.x, x, y, z, reach->range,
-                                     other)) {
-            continue;
+        /* faster: compare finite negative sentinel REACH_MARK directly in FP
+         * registers before testing range against reach->pos */
+        {
+            Float r = reach->range;
+
+            if (r >= 0.0F &&
+                !in_range_or_near(&reach->pos.x, x, y, z, r, other)) {
+                continue;
+            }
         }
 #endif
         entry = placement->entry;
@@ -537,11 +546,12 @@ have_other:
         } while (0);
 #ifdef NONMATCHING
         /* a KIND_ALWAYS kind is placed untested, and a saved placement's
-         * test reads its pose: both take the mark */
+         * test reads its pose: both (and any negative range) take REACH_MARK */
         reach->pos = entry->pos;
         reach->range =
-            saved || (attr & (KIND_RANGE | KIND_ALWAYS)) == KIND_ALWAYS
-                ? __builtin_inff()
+            saved || (attr & (KIND_RANGE | KIND_ALWAYS)) == KIND_ALWAYS ||
+                    range < 0.0F
+                ? REACH_MARK
                 : range;
 #endif
         if (!near) {
@@ -646,10 +656,29 @@ static void place_near_one(void)
             continue;
         }
 #ifdef NONMATCHING
-        /* in_range on the reach, as in place_near_two */
-        if (reach->range == __builtin_inff()) {
-        } else if (!in_range(&reach->pos, x, y, z, reach->range)) {
-            continue;
+        /* faster: compare finite negative sentinel REACH_MARK directly in FP
+         * registers and reject axis-by-axis against reach->pos */
+        {
+            Float r = reach->range;
+
+            if (r >= 0.0F) {
+                Float d = x - reach->pos.x;
+                Float dist = d * d;
+
+                if (dist > r) {
+                    continue;
+                }
+                d = y - reach->pos.y;
+                dist += d * d;
+                if (dist > r) {
+                    continue;
+                }
+                d = z - reach->pos.z;
+                dist += d * d;
+                if (dist > r) {
+                    continue;
+                }
+            }
         }
 #endif
         entry = placement->entry;
@@ -683,8 +712,9 @@ static void place_near_one(void)
         /* the reach, as in place_near_two */
         reach->pos = entry->pos;
         reach->range =
-            saved || (attr & (KIND_RANGE | KIND_ALWAYS)) == KIND_ALWAYS
-                ? __builtin_inff()
+            saved || (attr & (KIND_RANGE | KIND_ALWAYS)) == KIND_ALWAYS ||
+                    range < 0.0F
+                ? REACH_MARK
                 : range;
 #endif
         if (!near) {
@@ -766,6 +796,7 @@ static void change_act(struct task_work *work)
     work->submode++;
 }
 
+#if REGION <= REGION_JAPAN
 static void clear_placements(void)
 {
     Sint16 i = PLACEMENT_COUNT - 1;
@@ -780,7 +811,25 @@ static void clear_placements(void)
         i--;
     }
 }
+#else
+static void clear_placements(void)
+{
+    struct placement *placement;
+    Sint16 i;
 
+    placement_count = 0;
+    placement = &placements[PLACEMENT_COUNT - 1];
+    for (i = PLACEMENT_COUNT - 1; i >= 0; i--, placement--) {
+        placement->tasks = 0;
+        placement->state = 0;
+        placement->flags = 0;
+        placement->entry = NULL;
+        placement->leave.pose = NULL;
+    }
+}
+#endif
+
+#if REGION <= REGION_JAPAN
 /* give each entry of the set file an active placement, and set
  * placement_count to their count, up to PLACEMENT_COUNT. i counts from
  * placement_count, but placement from placements[0]. the two agree only
@@ -834,9 +883,62 @@ static void add_placements(void)
     placement_forget_reaches();
 #endif
 }
+#else
+/* give each entry of the set file an active placement, from
+ * placements[placement_count] on, and set placement_count to their count,
+ * up to PLACEMENT_COUNT */
+static void add_placements(void)
+{
+    struct set_entry *entry;
+    struct placement *placement;
+    Uint32 count;
+    int last;
+    int i;
+
+    if (placement_entries == NULL) {
+        return;
+    }
+    entry = placement_entries;
+    count = *placement_file_count;
+    if (placement_count + count > PLACEMENT_COUNT) {
+        last = PLACEMENT_COUNT;
+    } else {
+        last = placement_count + (int)count;
+    }
+    /* @bug memory: the loop runs through last, one placement past the
+     * entries (CMP/GT R7,R6 at 0x8c09172a). at the cap, last is
+     * PLACEMENT_COUNT, and the stores land past placements, on placed_stage,
+     * placed_act and the bytes after them */
+#ifdef NONMATCHING
+    /* repairs the stores the tag names. this side's loop stops at last, so a
+     * full set stores nothing past placements. no set on the disc is full:
+     * SET1202E.BIN's 1021 entries are the most. short of the cap, this side
+     * skips the placement past the entries. that placement lies past
+     * placement_count, where the scans stop. placement_reset reads only its
+     * PLACEMENT_KEEP, which the image's loop never sets. set_add writes each
+     * field of it that the image's loop writes. a task that outlives the act
+     * reads only its placement's flags and leave range */
+    for (i = placement_count, placement = &placements[placement_count];
+         i < last; i++, entry++, placement++) {
+#else
+    placement = &placements[placement_count];
+    for (i = placement_count; i <= last; i++, entry++, placement++) {
+#endif
+        placement->flags |= PLACEMENT_ACTIVE;
+        placement->tasks = 0;
+        placement->state = 0;
+        placement->entry = entry;
+    }
+    placement_count = last;
+#ifdef NONMATCHING
+    placement_forget_reaches();
+#endif
+}
+#endif
 
 /* stop placing every placement but the held ones, and destroy their live
  * tasks. it clears PLACEMENT_SAVED without freeing the saved pose */
+#if REGION <= REGION_JAPAN
 static void release_placements(void)
 {
     int kept;
@@ -860,7 +962,24 @@ static void release_placements(void)
     }
     placement_count = kept;
 }
+#else
+static void release_placements(void)
+{
+    int i;
 
+    for (i = 0; i < placement_count; i++) {
+        if (!(placements[i].flags & PLACEMENT_HELD)) {
+            placements[i].flags &= ~(PLACEMENT_ACTIVE | PLACEMENT_KEEP |
+                                     PLACEMENT_USED | PLACEMENT_SAVED);
+            if (placements[i].flags & PLACEMENT_LIVE) {
+                placements[i].task->step = task_destroy;
+            }
+        }
+    }
+}
+#endif
+
+#if REGION <= REGION_JAPAN
 /* move the held placements to the front, and clear the rest */
 static void compact_placements(void)
 {
@@ -883,6 +1002,36 @@ static void compact_placements(void)
     }
     placement_count = kept;
 }
+#else
+/* move the held placements to the front, pointing their tasks at their new
+ * places, and clear each placement it moves from or doesn't keep */
+static void compact_placements(void)
+{
+    struct placement *moved;
+    int kept;
+    int i;
+
+    for (kept = i = 0; i < placement_count; i++) {
+        if (placements[i].flags & PLACEMENT_HELD) {
+            placements[i].flags &= ~PLACEMENT_HELD;
+            moved = &placements[kept];
+            *moved = placements[i];
+            moved->task->placement = moved;
+            kept++;
+        }
+        if (!(placements[i].flags & PLACEMENT_SAVED)) {
+            placements[i].flags = 0;
+            placements[i].entry = NULL;
+        } else {
+            placements[i].flags = 0;
+            placements[i].entry = NULL;
+            heap_free(placements[i].leave.pose);
+            placements[i].leave.pose = NULL;
+        }
+    }
+    placement_count = kept;
+}
+#endif
 
 void placement_reset(void)
 {
@@ -909,12 +1058,23 @@ void placement_reset(void)
     }
 }
 
+#if REGION <= REGION_JAPAN
 void placement_change_act(Sint16 change)
 {
     act_ready = FALSE;
     change_asked = TRUE;
     placed_act += change;
 }
+#else
+void placement_change_act(Sint16 change)
+{
+    if (stage_playing()) {
+        act_ready = FALSE;
+        change_asked = TRUE;
+        placed_act += change;
+    }
+}
+#endif
 
 Bool placement_far_from_camera(struct task *task)
 {
@@ -1043,8 +1203,7 @@ Bool placement_try_leave_saving_by(struct task *task, Float range)
                      * placements, and have no reach */
                     if ((Uint32)task->placement - (Uint32)placements <
                         sizeof(placements)) {
-                        REACH(task->placement - placements)->range =
-                            __builtin_inff();
+                        REACH(task->placement - placements)->range = REACH_MARK;
                     }
                 }
 #else

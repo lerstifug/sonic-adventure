@@ -1,28 +1,43 @@
-/* the first pad's record, which play's live pad or a script of keys fills at
- * each scan. the link's --wrap sends the game's calls of pad_scan to
- * __wrap_pad_scan. its hooks (native.h) may stand in for the keys, and run
- * either side of the game's scan */
+/* the first two pads' records, which play's live pads or a script of keys
+ * fill at each scan: port A's from the script, the tape or the live pad, and
+ * port B's from the live pad alone. the link's --wrap sends the game's calls
+ * of pad_scan to __wrap_pad_scan. its hooks (native.h) may stand in for the
+ * keys, and run either side of the game's scan */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "native.h"
 
 void __real_pad_scan(void);
 
-int native_scripted;
-static FILE *keys;
-static struct native_pad *pad_record;
+/* Shinobi's support word of a controller, which the game's scan looks for
+ * in a port's record */
+#define PDD_DEV_CONTROLLER 0x000f06feU
 
-void native_pad_record(void *pad)
+int native_scripted;
+int native_movies_skip;
+/* the game's mode, whose GAME_MODE_MOVIE (src/main.h) a movie plays in */
+extern int game_mode;
+#define GAME_MODE_MOVIE 8
+#define PDD_START 0x8U
+static FILE *keys;
+static struct native_pad *pad_record, *pad_record_b;
+
+void native_pad_records(void *a, void *b)
 {
-    pad_record = pad;
+    pad_record = a;
+    pad_record_b = b;
 }
 
 /* open the script of keys at path. each line holds a vsync in decimal and the
  * buttons held from it, Shinobi's PDD_DGT bits in hex. a line may go on
  * with the stick's x and y, from -128 to 127. both are 0 where it doesn't. a
- * line of any other form ends the script, and its last pad stays held */
+ * line "VSYNC place X Y Z" puts the first player there at that vsync, to
+ * look at a spot without a tape that reaches it (sa1_player_place), and
+ * "VSYNC hurt" hurts it as a check of the game's would (sa1_player_hurt).
+ * a line of any other form ends the script, and its last pad stays held */
 void native_keys_open(const char *path)
 {
     if (!(keys = fopen(path, "r"))) {
@@ -32,9 +47,14 @@ void native_keys_open(const char *path)
     native_scripted = 1;
 }
 
+void sa1_player_place(const float at[3]);
+void sa1_player_hurt(void);
+
 static void next_keys(void)
 {
     static unsigned long at;
+    static unsigned long place_at, hurt_at;
+    static float place[3];
     static uint32_t held, next;
     static int x, y, next_x, next_y;
     uint32_t last = pad_record->on;
@@ -45,21 +65,53 @@ static void next_keys(void)
         x = next_x;
         y = next_y;
         next_x = next_y = 0;
-        if (!fgets(line, sizeof line, keys) ||
+        line[0] = 0;
+        while (keys && fgets(line, sizeof line, keys)) {
+            unsigned long when;
+            float to[3];
+            char word[8];
+
+            if (sscanf(line, "%lu %7s", &when, word) == 2 && !strcmp(word, "hurt")) {
+                hurt_at = when;
+                line[0] = 0;
+                continue;
+            }
+            if (sscanf(line, "%lu place %f %f %f", &when, &to[0], &to[1], &to[2]) != 4) {
+                break;
+            }
+            place_at = when;
+            memcpy(place, to, sizeof place);
+            line[0] = 0;
+        }
+        if (!line[0] ||
             sscanf(line, "%lu %x %d %d", &at, &next, &next_x, &next_y) < 2) {
             fclose(keys);
             keys = NULL;
         }
     }
+    if (place_at != 0 && native_vsyncs >= place_at) {
+        sa1_player_place(place);
+        place_at = 0;
+    }
+    if (hurt_at != 0 && native_vsyncs >= hurt_at) {
+        sa1_player_hurt();
+        hurt_at = 0;
+    }
     pad_record->x1 = (int16_t)x;
     pad_record->y1 = (int16_t)y;
-    pad_record->on = held;
-    pad_record->off = ~held;
-    pad_record->press = held & ~last;
-    pad_record->release = last & ~held;
+    {
+        /* Start, a scan held and a scan let go, while a movie plays */
+        static int tap;
+        uint32_t on = held | (native_movies_skip && game_mode == GAME_MODE_MOVIE && (tap ^= 1) ? PDD_START : 0);
+
+        pad_record->on = on;
+        pad_record->off = ~on;
+        pad_record->press = on & ~last;
+        pad_record->release = last & ~on;
+    }
 }
 
-void (*native_pad_read)(void *pad);
+int (*native_pad_read)(void *pad, uint32_t port);
 
 /* a tape of the pad: the live pad's each change, written as it comes, and a
  * tape read back in the live pad's place, at the vsync each change came
@@ -149,18 +201,45 @@ static void tape_read(void)
     pad_record->l = (uint16_t)l;
 }
 
-/* the presses and releases of the vsyncs since the game's last scan */
-static uint32_t pressed, released;
+/* the presses and releases of the vsyncs since the game's last scan, port
+ * A's and B's */
+static uint32_t pressed[2], released[2];
 
 /* the vsync's press and release, kept with those since the last scan, which
  * the game's next scan takes (__wrap_pad_scan): each press reaches the game
  * once, however many vsyncs pass between its scans */
-static void keep_presses(void)
+static void keep_presses(struct native_pad *record, int port)
 {
-    pressed |= pad_record->press;
-    released |= pad_record->release;
-    pad_record->press = pressed;
-    pad_record->release = released;
+    pressed[port] |= record->press;
+    released[port] |= record->release;
+    record->press = pressed[port];
+    record->release = released[port];
+}
+
+/* port's live pad into record, which is a controller only while the pad is
+ * there: with port A's gone, port B's is the game's player 1 until A's
+ * comes back. a pad gone holds nothing */
+static void live_read(struct native_pad *record, uint32_t port)
+{
+    static int there[2] = {-1, -1};
+    int now = native_pad_read(record, port);
+
+    /* the log's word as a port's pad comes or goes, and so whose player
+     * each is */
+    if (now != there[port]) {
+        there[port] = now;
+        fprintf(stderr, "sa1: port %c %s, at vsync %lu\n", port ? 'B' : 'A', now ? "holds a pad" : "holds no pad",
+                native_vsyncs);
+    }
+    if (now) {
+        record->support = PDD_DEV_CONTROLLER;
+    } else {
+        record->support = 0;
+        record->release = record->on;
+        record->press = 0;
+        record->on = 0;
+        record->off = ~0U;
+    }
 }
 
 /* the live pad's record is read once for each vsync, as the Dreamcast's
@@ -175,16 +254,19 @@ void native_pads_vsync(void)
     if (tape && pad_record) {
         tape_read();
         sa1_chord(pad_record);
-        keep_presses();
-        return;
-    }
-    if (native_pad_read && pad_record) {
-        native_pad_read(pad_record);
+        keep_presses(pad_record, 0);
+    } else if (native_pad_read && pad_record) {
+        live_read(pad_record, 0);
         sa1_chord(pad_record);
         if (taping) {
             tape_write();
         }
-        keep_presses();
+        keep_presses(pad_record, 0);
+    }
+    /* port B's, live alone, beside a tape or script of port A's too */
+    if (native_pad_read && pad_record_b) {
+        live_read(pad_record_b, 1);
+        keep_presses(pad_record_b, 1);
     }
 }
 
@@ -208,9 +290,14 @@ void __wrap_pad_scan(void)
      * after the scan, till the next vsync's read; a second scan before it
      * takes none */
     if ((native_pad_read || tape) && pad_record) {
-        pad_record->press = pressed;
-        pad_record->release = released;
-        pressed = released = 0;
+        pad_record->press = pressed[0];
+        pad_record->release = released[0];
+        pressed[0] = released[0] = 0;
+    }
+    if (native_pad_read && pad_record_b) {
+        pad_record_b->press = pressed[1];
+        pad_record_b->release = released[1];
+        pressed[1] = released[1] = 0;
     }
     native_hook_pad_scan(pad_record);
     __real_pad_scan();

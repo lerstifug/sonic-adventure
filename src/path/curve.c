@@ -2,6 +2,9 @@
  * one axis */
 #include <ninja.h>
 #include <sg_xpt.h>
+#ifdef NONMATCHING
+#include <float_bits.h>
+#endif
 
 #include "path/curve.h"
 
@@ -18,13 +21,23 @@ static int layout_fields(const char *format, int *offsets)
 
     for (; *format != '\0'; format++, i++) {
         switch (*format) {
+#if REGION <= REGION_JAPAN
         case 'C':
         case 'c':
+#else
+        case 'c':
+        case 'C':
+#endif
             offsets[i] = offset;
             offset++;
             break;
+#if REGION <= REGION_JAPAN
         case 'S':
         case 's':
+#else
+        case 's':
+        case 'S':
+#endif
             offset += offset % 2;
             offsets[i] = offset;
             offset += 2;
@@ -32,6 +45,7 @@ static int layout_fields(const char *format, int *offsets)
                 align = 2;
             }
             break;
+#if REGION <= REGION_JAPAN
         case 'A':
         case 'F':
         case 'I':
@@ -40,6 +54,16 @@ static int layout_fields(const char *format, int *offsets)
         case 'f':
         case 'i':
         case 'l':
+#else
+        case 'l':
+        case 'L':
+        case 'I':
+        case 'i':
+        case 'F':
+        case 'f':
+        case 'A':
+        case 'a':
+#endif
             pad = offset % 4;
             if (pad != 0) {
                 offset += 4 - pad;
@@ -174,8 +198,13 @@ int path_curve_sample(struct path_curve *curve)
                 case 'l':
                     SAMPLE(Uint32);
                     break;
+#if REGION <= REGION_JAPAN
                 case 'A':
                 case 'L':
+#else
+                case 'L':
+                case 'A':
+#endif
                 case 'a':
                     SAMPLE(Sint32);
                     break;
@@ -206,8 +235,9 @@ Float path_axis_position(const Float *stops, Float distance)
 
 #ifdef NONMATCHING
     /* repairs a distance below 0 or NaN, where the image reads stops[-1] and
-     * an unset local */
-    if (!(distance >= 0.0F)) {
+     * an unset local. float_is_nan reads the IEEE-754 bit pattern so the NaN
+     * guard stays exact under -ffast-math */
+    if (distance < 0.0F || float_is_nan(distance)) {
         return stops[0];
     }
 #endif

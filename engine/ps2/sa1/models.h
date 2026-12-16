@@ -41,12 +41,15 @@
  * corners gathered for VU1, and those lit on the EE */
 uint32_t ps2_models_drawn, ps2_models_points, ps2_models_boxes, ps2_models_corners, ps2_models_ee;
 /* and the meshsets whose batches the cache made */
-uint32_t ps2_models_built, ps2_models_cached_corners, ps2_models_volatile, ps2_models_new_uv;
+uint32_t ps2_models_built, ps2_models_cached_corners, ps2_models_volatile, ps2_models_new_uv, ps2_models_settled;
 /* the meshsets the cache left for the heap's room, the times it went whole
  * for it, the room at the last look, and the cache's bytes of corners */
 uint32_t ps2_models_short, ps2_models_emptied, ps2_models_room, ps2_models_kept;
 /* the meshsets that blend: by env map, by offset, and the rest */
 uint32_t ps2_models_blend_why[4];
+
+/* the settings' vuclip (engine/ps2/main.c) */
+extern int ps2_vuclip;
 
 /* a batch's corners packed for VU1, as the cache keeps them, and their u
  * and v in the block (engine/ps2/gs.cpp) */
@@ -333,10 +336,14 @@ struct models_kept {
     uint32_t count;
     /* the times it was made again for what changed; past MODELS_CHANGES it
      * changes each picture, as a welded character's points do, and goes by
-     * the strips' path */
-    uint32_t changes;
+     * the strips' path, till what it is made of stands still for
+     * MODELS_STILL draws in a row (still), as a shape a motion moved for a
+     * moment does. MODELS_REFUSED where models_build couldn't make it */
+    uint32_t changes, still;
 };
 #define MODELS_CHANGES 2
+#define MODELS_STILL 60
+#define MODELS_REFUSED UINT32_MAX
 /* the slots a meshset's address may take, from its hash on */
 #define MODELS_PROBE 4
 /* libc.h has no memalign: ps2sdk's newlib does */
@@ -347,10 +354,16 @@ void *memalign(size_t align, size_t size);
 #define MODELS_TAKE 4096
 static struct models_kept models_kept_at[MODELS_KEPT];
 static uint32_t models_kept_bytes;
+/* the slots taken, in the order they were: models_forget goes through
+ * these, where a walk of every slot, 426 KB a slot in 52 bytes, missed the
+ * EE's cache at each and took 10 ms of the console's at each load, each
+ * picture of a movie's among them. a slot is freed only there */
+static uint16_t models_taken[MODELS_KEPT];
+static uint32_t models_taken_count;
 
 /* the heap's room the cache leaves the game, and the room under which it
  * goes whole */
-#define MODELS_HEAP_KEEP (512U << 10)
+#define MODELS_HEAP_KEEP (320U << 10)
 #define MODELS_HEAP_SHORT (256U << 10)
 
 /* a meshset's batches go; its slot stays its own where keep says */
@@ -377,11 +390,14 @@ static void models_drop(struct models_kept *k)
 /* the cache goes at each of the game's loads, its meshsets with it */
 static void models_forget(void)
 {
-    for (uint32_t i = 0; i < MODELS_KEPT; i++) {
-        if (models_kept_at[i].set) {
-            models_drop(&models_kept_at[i]);
+    for (uint32_t i = 0; i < models_taken_count; i++) {
+        struct models_kept *k = &models_kept_at[models_taken[i]];
+
+        if (k->set) {
+            models_drop(k);
         }
     }
+    models_taken_count = 0;
 }
 
 /* a hash's next step, a rotate and an xor: it only has to tell a change,
@@ -397,7 +413,7 @@ static inline uint32_t models_mix(uint32_t h, uint32_t word)
  * few (src/effect/effect.c), and each read of them all is a cache's miss a
  * corner, each picture */
 #define MODELS_UV_ENDS 4
-static uint32_t models_uv_hash(const NJS_MESHSET *set, uint32_t corners)
+static inline __attribute__((always_inline)) uint32_t models_uv_hash(const NJS_MESHSET *set, uint32_t corners)
 {
     uint32_t h = 2166136261U;
     const uint32_t *words = (const uint32_t *)set->vertuv;
@@ -612,12 +628,30 @@ static const struct models_kept *models_kept_for(const NJS_MODEL *model, const N
         }
     }
     if (k) {
+        int same = k->points == model->points && k->normals == model->normals && k->uv == set->vertuv &&
+                   k->meshes == set->meshes && k->shape == shape && k->cull == cull;
+
         if (k->changes > MODELS_CHANGES) {
-            ps2_models_volatile++;
-            return NULL;
+            /* back to the cache once it stood still a while */
+            if (k->changes == MODELS_REFUSED || !same || ++k->still < MODELS_STILL) {
+                if (!same && k->changes != MODELS_REFUSED) {
+                    k->points = model->points;
+                    k->normals = model->normals;
+                    k->uv = set->vertuv;
+                    k->meshes = set->meshes;
+                    k->shape = shape;
+                    k->cull = cull;
+                    k->still = 0;
+                }
+                ps2_models_volatile++;
+                return NULL;
+            }
+            k->changes = 0;
+            k->still = 0;
+            same = 0;
+            ps2_models_settled++;
         }
-        if (k->points == model->points && k->normals == model->normals && k->uv == set->vertuv &&
-            k->meshes == set->meshes && k->shape == shape && k->cull == cull) {
+        if (same) {
             uint32_t uv_hash = models_uv_hash(set, k->corners);
 
             if (k->uv_hash == uv_hash) {
@@ -648,6 +682,8 @@ static const struct models_kept *models_kept_for(const NJS_MODEL *model, const N
         k = free_slot ? free_slot : &models_kept_at[slot];
         if (k->set) {
             models_drop(k);
+        } else {
+            models_taken[models_taken_count++] = (uint16_t)(k - models_kept_at);
         }
         k->set = set;
     }
@@ -659,7 +695,7 @@ static const struct models_kept *models_kept_for(const NJS_MODEL *model, const N
     k->cull = cull;
     if (!models_build(k, set, w, cull)) {
         models_empty(k);
-        k->changes = MODELS_CHANGES + 1;
+        k->changes = MODELS_REFUSED;
         return NULL;
     }
     k->uv_hash = models_uv_hash(set, k->corners);
@@ -674,20 +710,38 @@ static int models_ball(const float *m, const float *center, float radius, float 
     float vx = center[0] * m[0] + center[1] * m[4] + center[2] * m[8] + m[12];
     float vy = center[0] * m[1] + center[1] * m[5] + center[2] * m[9] + m[13];
     float vz = center[0] * m[2] + center[1] * m[6] + center[2] * m[10] + m[14];
-    float fx = sa1_screen.scale_x, fy = sa1_screen.scale_y;
-    float ox = sa1_screen.cx - 320.0F, oy = sa1_screen.cy - 240.0F;
-    /* each side's plane through the eye, as a and b over x or y and z */
-    float planes[4][3] = {{-fx, reach * 320.0F - ox, vx}, {fx, reach * 320.0F + ox, vx},
-                          {-fy, reach * 240.0F - oy, vy}, {fy, reach * 240.0F + oy, vy}};
+    /* each side's plane through the eye, as a and b over x or y and z, and
+     * the length of (a, b), made again only where the screen or the reach
+     * moved: the same for each batch of a picture */
+    static float made[5] = {0.0F, 0.0F, 0.0F, 0.0F, -1.0F};
+    static float sides[4][3];
+    float p[4] = {vx, vx, vy, vy};
     int across = 0;
 
+    if (sa1_screen.scale_x != made[0] || sa1_screen.scale_y != made[1] || sa1_screen.cx != made[2] ||
+        sa1_screen.cy != made[3] || reach != made[4]) {
+        float fx = sa1_screen.scale_x, fy = sa1_screen.scale_y;
+        float ox = sa1_screen.cx - 320.0F, oy = sa1_screen.cy - 240.0F;
+        float ab[4][2] = {{-fx, reach * 320.0F - ox}, {fx, reach * 320.0F + ox}, {-fy, reach * 240.0F - oy},
+                          {fy, reach * 240.0F + oy}};
+
+        for (int i = 0; i < 4; i++) {
+            sides[i][0] = ab[i][0];
+            sides[i][1] = ab[i][1];
+            sides[i][2] = sqrtf(ab[i][0] * ab[i][0] + ab[i][1] * ab[i][1]);
+        }
+        made[0] = sa1_screen.scale_x;
+        made[1] = sa1_screen.scale_y;
+        made[2] = sa1_screen.cx;
+        made[3] = sa1_screen.cy;
+        made[4] = reach;
+    }
     if (vz + radius < 1.0F) {
         return 1;
     }
     across = vz - radius < 1.0F;
     for (int i = 0; i < 4; i++) {
-        float a = planes[i][0], b = planes[i][1];
-        float d = (a * planes[i][2] + b * vz) / sqrtf(a * a + b * b);
+        float d = (sides[i][0] * p[i] + sides[i][1] * vz) / sides[i][2];
 
         if (d < -radius) {
             return 1;
@@ -695,6 +749,66 @@ static int models_ball(const float *m, const float *center, float radius, float 
         across |= d < radius;
     }
     return across ? 2 : 0;
+}
+
+/* a model's points' farthest square from its center, kept with the shape's
+ * hash it was found for: a draw finds it again only where the shape moved,
+ * where each point's sum took the EE more than the hash */
+struct models_reach {
+    const NJS_MODEL *model;
+    const NJS_POINT3 *points;
+    uint32_t count, shape;
+    float center[3], far;
+};
+#define MODELS_REACHES 1024
+static struct models_reach models_reach_at[MODELS_REACHES];
+
+/* the sums of words words from w into sums: each word's running sum, and
+ * the sum of those, so a word that moves or changes moves both, four lanes
+ * at a time by the EE's 128-bit adds (PADDW) where the words lie by qwords.
+ * a lane of 32 bits wraps; a shape that moves changes its sums all but
+ * never, and each qword takes three instructions where FNV-1a's multiplies
+ * took two a word */
+static void models_sum(const uint32_t *w, uint32_t words, uint32_t sums[8])
+{
+    uint32_t a = sums[0], b = sums[4];
+
+    while (words != 0 && ((uintptr_t)w & 15U) != 0) {
+        a += *w++;
+        b += a;
+        words--;
+    }
+    sums[0] = a;
+    sums[4] = b;
+    uint32_t qwords = words / 4;
+
+    if (qwords != 0) {
+        const uint32_t *end = w + qwords * 4;
+
+        __asm__ volatile(".set push\n\t.set noreorder\n\t"
+                         "lq $8, 0(%2)\n\t"
+                         "lq $9, 16(%2)\n"
+                         "1:\n\t"
+                         "lq $10, 0(%0)\n\t"
+                         "addiu %0, %0, 16\n\t"
+                         "paddw $8, $8, $10\n\t"
+                         "bne %0, %1, 1b\n\t"
+                         "paddw $9, $9, $8\n\t"
+                         "sq $8, 0(%2)\n\t"
+                         "sq $9, 16(%2)\n\t"
+                         ".set pop"
+                         : "+r"(w)
+                         : "r"(end), "r"(sums)
+                         : "$8", "$9", "$10", "memory");
+    }
+    a = sums[1];
+    b = sums[5];
+    for (uint32_t i = qwords * 4; i < words; i++) {
+        a += *w++;
+        b += a;
+    }
+    sums[1] = a;
+    sums[5] = b;
 }
 
 /* draw model under state, 1, or leave it out, 0 */
@@ -705,15 +819,28 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
     static struct psp_corner strip[WALK_STRIP];
     static uint8_t sides[WALK_STRIP];
     static uint8_t take[MODELS_TAKE];
-    int all, offset_counts;
+    int all, offset_counts, offset_pass;
     const float *m = native_xmtrx();
     float reach = psp_draw_reach();
     const NJS_POINT3 *points = model->points;
     uint32_t count_points = (uint32_t)model->nbPoint;
     uint32_t count = materials_named(model);
     float longest = 0.0F, far = 0.0F, radius, eye[3];
-    float across = psp_draw_reach() * 320.0F / sa1_screen.scale_x;
-    float down = psp_draw_reach() * 240.0F / sa1_screen.scale_y;
+    /* the reach's slopes by the screen's scale, and their sides' lengths,
+     * made again only where the scale moved: a divide and a root each a
+     * model, the same for all a picture's */
+    static float made_x, made_y, across, down, across_side, down_side;
+    static int made;
+
+    if (!made || sa1_screen.scale_x != made_x || sa1_screen.scale_y != made_y) {
+        made = 1;
+        made_x = sa1_screen.scale_x;
+        made_y = sa1_screen.scale_y;
+        across = reach * 320.0F / sa1_screen.scale_x;
+        down = reach * 240.0F / sa1_screen.scale_y;
+        across_side = sqrtf(1.0F + across * across);
+        down_side = sqrtf(1.0F + down * down);
+    }
     const NJS_POINT3 *c = &model->center;
     double seen[3] = {sa1_live_light.x, sa1_live_light.y, sa1_live_light.z};
     const uint32_t *colors = NULL, *offsets = NULL;
@@ -753,26 +880,47 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
     ps2_models_drawn++;
     ps2_models_points += count_points;
     /* the model's ball in view space, as the walk finds it: within the
-     * raster's reach of the frame on each side, its strips go as they are */
-    for (uint32_t i = 0; i < count_points; i++) {
-        float dx = points[i].x - c->x, dy = points[i].y - c->y, dz = points[i].z - c->z;
-        float apart = dx * dx + dy * dy + dz * dz;
-        const uint32_t *bits = (const uint32_t *)&points[i];
+     * raster's reach of the frame on each side, its strips go as they are.
+     * the shape's hash is of its points' and normals' sums (models_sum),
+     * which a shape motion moves: lanes of models_mix's rotate alone lost
+     * a word to its like 32 points on, so a shape motion went unseen, and
+     * its batches, made of the shape before, stood */
+    {
+        const uint32_t *bits = (const uint32_t *)points;
+        const uint32_t *nbits = (const uint32_t *)model->normals;
+        struct models_reach *reach_at =
+            &models_reach_at[((uint32_t)(uintptr_t)model >> 2) * 2654435761U >> 22 & (MODELS_REACHES - 1)];
 
-        far = apart > far ? apart : far;
-        shape = models_mix(models_mix(models_mix(shape, bits[0]), bits[1]), bits[2]);
-        if (model->normals) {
-            const uint32_t *nbits = (const uint32_t *)&model->normals[i];
+        uint32_t sums[8] __attribute__((aligned(16))) = {0, 0, 0, 0, 0, 0, 0, 0};
 
-            shape = models_mix(models_mix(models_mix(shape, nbits[0]), nbits[1]), nbits[2]);
+        models_sum(bits, 3 * count_points, sums);
+        if (nbits) {
+            models_sum(nbits, 3 * count_points, sums);
+        }
+        for (int k = 0; k < 8; k++) {
+            shape = (shape ^ sums[k]) * 16777619U;
+        }
+        shape ^= nbits ? 1U : 0U;
+        if (reach_at->model == model && reach_at->points == points && reach_at->count == count_points &&
+            reach_at->shape == shape && reach_at->center[0] == c->x && reach_at->center[1] == c->y &&
+            reach_at->center[2] == c->z) {
+            far = reach_at->far;
+        } else {
+            for (uint32_t i = 0; i < count_points; i++) {
+                float dx = points[i].x - c->x, dy = points[i].y - c->y, dz = points[i].z - c->z;
+                float apart = dx * dx + dy * dy + dz * dz;
+
+                far = apart > far ? apart : far;
+            }
+            *reach_at = (struct models_reach){model, points, count_points, shape, {c->x, c->y, c->z}, far};
         }
     }
     for (int j = 0; j < 3; j++) {
         eye[j] = c->x * m[j] + c->y * m[4 + j] + c->z * m[8 + j] + m[12 + j];
     }
     radius = sqrtf(far * longest);
-    cutting = !(across * eye[2] - fabsf(eye[0]) >= radius * sqrtf(1.0F + across * across)) ||
-              !(down * eye[2] - fabsf(eye[1]) >= radius * sqrtf(1.0F + down * down));
+    cutting = !(across * eye[2] - fabsf(eye[0]) >= radius * across_side) ||
+              !(down * eye[2] - fabsf(eye[1]) >= radius * down_side);
     /* the picture's palette, and the offsets of the next where the model's
      * first material asks for a highlight, as the walk reads them */
     if (model->normals) {
@@ -829,17 +977,27 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
         int cull = (material->flags & SA_MAT_CULL) != 0;
         int blended = (material->flags & SA_MAT_BLEND) != 0;
         int cut = named < count && cuts[named];
-        struct models_set w = {
-            .model = model,
-            .m = m,
-            .count_points = count_points,
-            .uv = set->vertuv,
-            .env = (material->flags & SA_MAT_ENV) && model->normals,
-            .colors = colors,
-            .offsets = offsets,
-            .unlit_offsets = (material->flags & SA_MAT_UNLIT) && (material->flags & SA_MAT_TEXTURE),
-            .shade = {.light = {light[0], light[1], light[2]}, .scale = {1.0F, 1.0F, 1.0F, 1.0F}},
-        };
+        /* each member set by its own store: an initializer's zeros went by
+         * a call of memset, a meshset at a time */
+        struct models_set w;
+
+        w.model = model;
+        w.m = m;
+        w.count_points = count_points;
+        w.uv = set->vertuv;
+        w.env = (material->flags & SA_MAT_ENV) && model->normals;
+        w.colors = colors;
+        w.offsets = offsets;
+        w.unlit_offsets = (material->flags & SA_MAT_UNLIT) && (material->flags & SA_MAT_TEXTURE);
+        for (int k = 0; k < 3; k++) {
+            w.shade.light[k] = light[k];
+        }
+        for (int k = 0; k < 4; k++) {
+            w.shade.scale[k] = 1.0F;
+            w.shade.add[k] = 0.0F;
+        }
+        w.shade.corner_offsets = 0;
+        w.shade.env = 0;
         struct psp_state drawn = {
             .texture = material->flags & SA_MAT_TEXTURE ? material->texture : 0,
             .decal = (material->flags & SA_MAT_DECAL) != 0,
@@ -870,6 +1028,7 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
             continue;
         }
         w.shade.corner_offsets = w.unlit_offsets;
+        w.shade.env = w.env;
         /* SA1's shade, as the walk's: a meshset under SA_MAT_WHITE leaves
          * the draw's points white for itself and each meshset after it. a
          * point's color is its entry's: white where a meshset that blends
@@ -908,7 +1067,11 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
         if (drawn.blend) {
             ps2_models_blend_why[w.env ? 0 : offset_counts ? 1 : 3]++;
         }
-        if (!offset_counts && !w.env && set->nbMesh <= MODELS_TAKE) {
+        /* a blend's palette offset over its texture goes from the cache
+         * too, by VU1's second pass (gs.cpp's ps2_vu_batch_later), and an
+         * env map's u and v are VU1's, of each corner's normal */
+        offset_pass = offset_counts && drawn.blend && !w.unlit_offsets;
+        if ((!offset_counts || offset_pass) && set->nbMesh <= MODELS_TAKE) {
             const struct models_kept *k = models_kept_for(model, set, shape, cull, &w);
 
             if (k && k->count <= 1024) {
@@ -916,14 +1079,28 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
                 int any = 0;
                 float scale = sqrtf(longest);
 
+                int crossing = 0;
+                uint32_t meshes = set->nbMesh;
+
                 all = 0;
-                memset(take, 0, set->nbMesh);
                 for (uint32_t b = 0; b < k->count && b < 1024; b++) {
                     side[b] = (int8_t)(cutting ? models_ball(m, k->batches[b].center, k->batches[b].radius * scale,
                                                              reach)
                                                : 0);
+                    /* a batch across a side goes to VU1 whole, whose
+                     * model program cuts what crosses (model.vsm) */
+                    if (ps2_vuclip && side[b] == 2) {
+                        side[b] = 0;
+                    }
+                    crossing |= side[b] == 2;
                 }
-                for (int pass = 0; pass < 2; pass++) {
+                /* the strips a batch across a side takes, and its
+                 * neighbours': none where no batch crosses, as under VU1's
+                 * cut, and take stays unread */
+                if (crossing) {
+                    memset(take, 0, meshes);
+                }
+                for (int pass = 0; crossing && pass < 2; pass++) {
                     for (uint32_t i = 0; i < k->count && i < 1024; i++) {
                         uint32_t b = pass == 0 ? i : k->count - 1 - i;
                         const struct models_cached *cb = &k->batches[b];
@@ -937,6 +1114,18 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
                         }
                     }
                 }
+                /* an opaque meshset's batches go as one draw, under one
+                 * state and head (gs.cpp's ps2_vu_set_open) */
+                int set = 0;
+
+                if (!drawn.blend) {
+                    uint32_t going = 0;
+
+                    for (uint32_t b = 0; b < k->count && b < 1024; b++) {
+                        going += side[b] == 0;
+                    }
+                    set = going != 0 && ps2_vu_set_open(&drawn, &w.shade, going);
+                }
                 for (uint32_t b = 0; b < k->count && b < 1024; b++) {
                     const struct models_cached *cb = &k->batches[b];
 
@@ -944,6 +1133,10 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
                         continue;
                     }
                     ps2_models_cached_corners += cb->count;
+                    if (set) {
+                        ps2_vu_set_batch(cb->corners, cb->count);
+                        continue;
+                    }
                     if (!drawn.blend) {
                         ps2_vu_batch(&drawn, &w.shade, cb->corners, cb->count);
                         continue;
@@ -953,10 +1146,19 @@ static int models_draw(const NJS_MODEL *model, uint8_t mode, const struct draw_s
                      * corners' words say */
                     drawn.cull = 0;
                     if (!ps2_vu_batch_later(cb->center[0] * m[2] + cb->center[1] * m[6] + cb->center[2] * m[10] + m[14],
-                                            &drawn, &w.shade, cb->corners, cb->count)) {
+                                            &drawn, &w.shade, cb->corners, cb->count, offset_pass)) {
+                        /* the strips' path reads take: clear first, where
+                         * no batch crossed */
+                        if (!crossing) {
+                            memset(take, 0, meshes);
+                            crossing = 1;
+                        }
                         memset(take + cb->first, 1, cb->last - cb->first + 1);
                         any = 1;
                     }
+                }
+                if (set) {
+                    ps2_vu_set_close();
                 }
                 if (!any) {
                     continue;

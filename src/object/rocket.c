@@ -618,10 +618,14 @@ static void rocket_launcher_open_v(struct task *task)
     scratch_vector.x = UP_OFFSET;
     scratch_vector.y = 0.0F;
     scratch_vector.z = 0.0F;
+#ifdef NONMATCHING
+    zam_vec3_turn_y(work->ang.y, &scratch_vector, &scratch_vector2);
+#else
     njPushMatrix(&_unit_matrix_);
     TURN(njRotateY, work->ang.y);
     njCalcVector(NULL, &scratch_vector, &scratch_vector2);
     njPopMatrix(1);
+#endif
     rocket_work->pos.x = work->pos.x + scratch_vector2.x;
     rocket_work->pos.y = work->pos.y;
     rocket_work->pos.z = work->pos.z + scratch_vector2.z;
@@ -762,6 +766,16 @@ static void rocket_vanish_h_step(struct task *task)
 {
     struct rocket_work *work = (struct rocket_work *)task->work;
 
+#ifdef NONMATCHING
+    /* the rocket draws and then moves. a split frame is a frame of play
+     * shown as two pictures, and its second follows the frame's last step.
+     * the launcher's callback keeps the pass from giving the rocket's
+     * callback its earlier place, so it would draw the place the next first
+     * picture shows. present_found keeps the place each later step finds,
+     * so that the second picture draws the rocket where the last step found
+     * it */
+    present_found(&work->pos, sizeof(work->pos));
+#endif
     work->timer++;
     if (work->timer == ALONG_VANISH) {
         task->step = rocket_end_step;
@@ -784,6 +798,16 @@ static void rocket_vanish_v_step(struct task *task)
 {
     struct rocket_work *work = (struct rocket_work *)task->work;
 
+#ifdef NONMATCHING
+    /* the rocket draws and then moves. a split frame is a frame of play
+     * shown as two pictures, and its second follows the frame's last step.
+     * the launcher's callback keeps the pass from giving the rocket's
+     * callback its earlier place, so it would draw the place the next first
+     * picture shows. present_found keeps the place each later step finds,
+     * so that the second picture draws the rocket where the last step found
+     * it */
+    present_found(&work->pos, sizeof(work->pos));
+#endif
     work->timer++;
     if (work->timer == UP_VANISH) {
         task->step = rocket_land_step;
@@ -945,12 +969,19 @@ static Bool rocket_take(struct task *task, Uint8 player)
     Float distance;
     Float divisor;
 
+#if REGION <= REGION_JAPAN
     /* @hack spelling: rider_task set in the test, which keeps it in R8 and
      * task in R9 (MOV R0,R8 at 0x8c067644); set apart, the two trade and 9
      * of 209 words differ */
     if ((rider_task = player_get_task(player)) == NULL) {
         return FALSE;
     }
+#else
+    rider_task = player_get_task(player);
+    if (rider_task == NULL || (work->state & ROCKET_RELEASE)) {
+        return FALSE;
+    }
+#endif
     rider = rider_task->work;
     if (!(rider->flags & PLAYER_ON_GROUND)) {
         return FALSE;
@@ -1230,14 +1261,21 @@ static void rocket_thrust_create(NJS_POINT3 *pos, NJS_VECTOR *speed,
     }
 }
 
+#if REGION <= REGION_JAPAN
 /* draw the lit jet as four sprites at the rocket's tail, on a frame's
  * first step only. each call steps the jet's frame through 0, 1 and 2 */
+#else
+/* draw the lit jet as four sprites at the rocket's tail, on a frame's
+ * first step only. each call while the stage isn't paused steps the jet's
+ * frame through 0, 1 and 2 */
+#endif
 static void rocket_jet_draw(struct task *task)
 {
     struct rocket_work *work = (struct rocket_work *)task->work;
     struct rocket_jet *jet = (struct rocket_jet *)task->extra;
     Float frame;
 
+#if REGION <= REGION_JAPAN
     frame = jet->frame + 1.0F;
     if (frame >= 3.0F) {
         frame = 0.0F;
@@ -1251,6 +1289,25 @@ static void rocket_jet_draw(struct task *task)
     }
 #endif
     jet->frame = frame;
+#else
+    if (!stage_paused()) {
+        frame = jet->frame + 1.0F;
+        if (frame >= 3.0F) {
+            frame = 0.0F;
+        }
+#ifdef NONMATCHING
+        /* the split frame's second picture draws the jet at the frame step
+         * 0 left. stepping it there too would step it twice a frame, where
+         * 30 fps steps it once */
+        if (frame_redrawing) {
+            frame = jet->frame;
+        }
+#endif
+        jet->frame = frame;
+    } else {
+        frame = jet->frame;
+    }
+#endif
     if (jet->lit && !frame_step) {
         njColorBlendingMode(NJD_SOURCE_COLOR, NJD_COLOR_BLENDING_SRCALPHA);
         njColorBlendingMode(NJD_DESTINATION_COLOR, NJD_COLOR_BLENDING_ONE);

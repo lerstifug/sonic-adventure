@@ -42,6 +42,15 @@ struct span {
 
 static struct span spans[2];
 static uint32_t samples, outside;
+/* the samples count from the run's first report on (main.c's at ten
+ * seconds), as the pictures' times do (the baseline's steady reports): the
+ * load's work before, the disc's decompression and the textures' making,
+ * stays out. ticks counts every sample, for the stall's watch */
+static volatile int counting;
+static uint32_t ticks;
+/* the settings' sample_from and sample_until: the vsyncs the samples count
+ * between, to see one stretch of a run */
+unsigned long ps2_profile_from, ps2_profile_until = ~0UL;
 static int handler_id = -1;
 
 /* the watch of a stall: the last samples' addresses, and a thread above the
@@ -55,6 +64,20 @@ extern void *_gp;
 static uint32_t ring[RING];
 static int watch_sema = -1;
 static uint8_t watch_stack[16 * 1024] __attribute__((aligned(16)));
+
+/* the last samples, the oldest first, most of them, for report.c's screen:
+ * none where no profile runs */
+int ps2_watch_samples(uint32_t *out, int most)
+{
+    uint32_t now = ticks;
+    int n = now < RING ? (int)now : RING;
+
+    n = n < most ? n : most;
+    for (int i = 0; i < n; i++) {
+        out[i] = ring[(now - (uint32_t)n + (uint32_t)i) % RING];
+    }
+    return n;
+}
 
 static void watch(void *arg)
 {
@@ -75,7 +98,7 @@ static void watch(void *arg)
         said = 1;
         fprintf(stderr, "sa1: the vsyncs stand at %lu for %d s; the EE's last sampled addresses:", last, still);
         for (int i = 0; i < RING; i++) {
-            fprintf(stderr, " %08x", (unsigned)ring[(samples + i) % RING]);
+            fprintf(stderr, " %08x", (unsigned)ring[(ticks + i) % RING]);
         }
         fprintf(stderr, "\n");
     }
@@ -90,11 +113,15 @@ static s32 sample(s32 cause, void *arg, void *addr)
 
     (void)cause;
     (void)arg;
-    ring[samples % RING] = pc;
-    samples++;
-    if (watch_sema >= 0 && samples % 1000 == 0) {
+    ring[ticks % RING] = pc;
+    ticks++;
+    if (watch_sema >= 0 && ticks % 1000 == 0) {
         iSignalSema(watch_sema);
     }
+    if (!counting || native_vsyncs < ps2_profile_from || native_vsyncs >= ps2_profile_until) {
+        goto counted;
+    }
+    samples++;
     for (int i = 0; i < 2; i++) {
         uint32_t at = pc - spans[i].first;
 
@@ -151,6 +178,11 @@ void ps2_profile_start(void)
     *T1_MODE = MODE_BUS_256 | MODE_ZRET | MODE_CUE | MODE_CMPE | MODE_EQUF;
     EnableIntc(INTC_TIM1);
     fprintf(stderr, "sa1: the profile samples the EE a thousand times a second\n");
+}
+
+void ps2_profile_count(void)
+{
+    counting = 1;
 }
 
 void ps2_profile_write(const char *path)
