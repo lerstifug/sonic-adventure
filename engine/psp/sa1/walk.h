@@ -68,6 +68,9 @@ static int walk_open;
 
 /* a slot's texture made, at its first draw: walk_texture_at's call, out
  * of its line, which every draw after the first passes by */
+#ifdef _EE
+int ps2_textures_quiet(void);
+#endif
 static void __attribute__((noinline)) walk_texture_make(uint32_t slot, uint32_t texaddr, uint32_t attr,
                                                         const void *named)
 {
@@ -116,7 +119,7 @@ static void __attribute__((noinline)) walk_texture_make(uint32_t slot, uint32_t 
         uint32_t took = sceKernelGetSystemTimeLow() - load_began;
 
         ps2_walk_load_us += took;
-        if (native_trace) {
+        if (native_trace && !ps2_textures_quiet()) {
             const NJS_TEXINFO *info = attr & NJD_TEXATTR_TYPE_MEMORY ? named : NULL;
 
             fprintf(stderr,

@@ -228,6 +228,10 @@ struct Texture {
     float su = 1.0F, sv = 1.0F; /* the image's share of the stored sides */
     uint8_t tw = 0, th = 0; /* the stored sides' log2 */
     bool cuts = false;
+    /* a movie's picture: its texels the IPU's 16 by 16 blocks (texels_blocks),
+     * each sent to its place by a transfer of its own, and the decoder's
+     * memory, which the texture never frees */
+    bool ipu_blocks = false;
     /* whether every texel is clear or solid, at every level and in its
      * CLUT: no alpha between, as a 16-bit texture's (alphas_whole) */
     bool whole = false;
@@ -1102,6 +1106,29 @@ void unplace(Held &r, Texture *t)
     }
 }
 
+/* a movie's picture to the GS's memory at block: the IPU's 16 by 16
+ * blocks of 32 bits, a block's rows one after another and the blocks in
+ * rows of the picture's, each block a transfer to its own place, so the
+ * EE copies none of them */
+void transfer_blocks(Held &r, uint32_t block, uint32_t tbw, uint32_t w, uint32_t h, const void *bytes)
+{
+    uint64_t values[2] = {GS_SETREG_BITBLTBUF(0, 0, 0, block, tbw, GS_PSM_CT32), GS_SETREG_TRXREG(16, 16)};
+    uint64_t names[2] = {GS_BITBLTBUF, GS_TRXREG};
+    const uint8_t *from = static_cast<const uint8_t *>(bytes);
+
+    send_registers(r, values, names, 2);
+    for (uint32_t by = 0; by < h; by += 16) {
+        for (uint32_t bx = 0; bx < w; bx += 16) {
+            uint64_t place[2] = {GS_SETREG_TRXPOS(0, 0, bx, by, 0), 0};
+            uint64_t place_names[2] = {GS_TRXPOS, GS_TRXDIR};
+
+            send_registers(r, place, place_names, 2);
+            send_texels(r, from, 16 * 16 * 4 / 16);
+            from += 16 * 16 * 4;
+        }
+    }
+}
+
 /* t in the GS's memory, its texels sent where it lies there no more: in
  * the first room for it, made by putting out the textures bound longest
  * ago. one bound earlier in the picture may go: the GS draws what used it
@@ -1198,7 +1225,10 @@ bool place(Held &r, Texture *t)
                           t);
     }
     /* the texels, each level's, then the CLUT after them */
-    for (uint32_t l = 0; l < t->levels; l++) {
+    if (t->ipu_blocks) {
+        transfer_blocks(r, static_cast<uint32_t>(at), t->gs.TBW, t->gs.Width, t->gs.Height, t->gs.Mem);
+    }
+    for (uint32_t l = 0; !t->ipu_blocks && l < t->levels; l++) {
         const Texture::Level &v = t->level[l];
 
         transfer(r, static_cast<uint32_t>(at) + v.at, v.tbw, t->gs.PSM, v.w, v.h, v.mem);
@@ -3258,7 +3288,8 @@ uint32_t add_texels(Held &r, const ps2::TexelsHead &head, void *texels)
  * a movie's picture of 320 by 240 takes 320 KB of it so, where 512 by 256
  * took more than the 496 KB the screen leaves. width is a whole number of
  * the GS's buffer widths, 64 texels */
-uint32_t add_texels_exact(Held &r, uint32_t width, uint32_t height, uint32_t tw, uint32_t th, void *texels)
+uint32_t add_texels_exact(Held &r, uint32_t width, uint32_t height, uint32_t tw, uint32_t th, void *texels,
+                          bool ipu_blocks)
 {
     if (!r.opened || texels == nullptr || width % 64 != 0) {
         return 0;
@@ -3278,6 +3309,7 @@ uint32_t add_texels_exact(Held &r, uint32_t width, uint32_t height, uint32_t tw,
     made->tw = tw;
     made->th = th;
     made->cuts = false;
+    made->ipu_blocks = ipu_blocks;
     size_texture(made);
     FlushCache(0);
     r.texture_bytes += width * height * 4;
@@ -3372,7 +3404,8 @@ bool alphas_whole(const Texture *t)
 
 uint32_t keep_texture(Held &r, Texture *made)
 {
-    made->whole = alphas_whole(made);
+    /* a movie's picture draws opaque, and its every texel would be read */
+    made->whole = made->ipu_blocks || alphas_whole(made);
     for (size_t i = 0; i < r.textures.size(); i++) {
         if (r.textures[i] == nullptr) {
             r.textures[i] = made;
@@ -3428,6 +3461,8 @@ void drop_now(Held &r, Texture *t)
         } else {
             ps2_texture_returned(t->lender);
         }
+    } else if (t->ipu_blocks) {
+        /* the decoder's (engine/ps2/mpeg.c) */
     } else if (sending) {
         r.dying.push_back(t->gs.Mem);
     } else {
@@ -4638,10 +4673,11 @@ uint32_t texels_1555_rows(uint32_t pixel, uint32_t layout, uint32_t width, uint3
 
 /* a movie's picture as the IPU decodes it (engine/ps2/mpeg.c, movie.c's
  * TEXFMT_PS2_BLOCKS): RGBA32 in 16 by 16 blocks, a block's rows one after
- * another and the blocks in rows of the picture's. they go to rows of a
- * texture of power-of-two sides at 32 bits, each texel's alpha whole, as the
- * movie's strip draws them opaque, stored at the picture's own sides
- * (add_texels_exact). 0 for any other */
+ * another and the blocks in rows of the picture's. the texture holds the
+ * decoder's own memory, which goes to the GS a block at a time
+ * (transfer_blocks), and is stored at the picture's own sides in a texture
+ * of power-of-two sides. the movie's strip draws it opaque, its alpha the
+ * strip's, so the IPU's alpha goes unread. 0 for any other */
 uint32_t texels_blocks(uint32_t pixel, uint32_t width, uint32_t height, const void *texels)
 {
     constexpr uint32_t BLOCKS = 0x7f;
@@ -4650,30 +4686,8 @@ uint32_t texels_blocks(uint32_t pixel, uint32_t width, uint32_t height, const vo
         width > ps2::SIDE_MOST || height > ps2::SIDE_MOST || !held.opened) {
         return 0;
     }
-    uint32_t pw = width;
-    uint32_t *out = static_cast<uint32_t *>(memalign(128, width * height * 4));
-    const uint32_t *in = static_cast<const uint32_t *>(texels);
-
-    if (out == nullptr) {
-        return 0;
-    }
-    for (uint32_t by = 0; by < height; by += 16) {
-        for (uint32_t bx = 0; bx < width; bx += 16) {
-            for (uint32_t row = 0; row < 16; row++) {
-                uint32_t *to = out + (by + row) * pw + bx;
-
-                for (uint32_t x = 0; x < 16; x++) {
-                    to[x] = (*in++ & 0x00ffffffU) | 0x80000000U;
-                }
-            }
-        }
-    }
-    uint32_t added = pc::add_texels_exact(held, width, height, ps2::side_log2(width), ps2::side_log2(height), out);
-
-    if (added == 0) {
-        free(out);
-    }
-    return added;
+    return pc::add_texels_exact(held, width, height, ps2::side_log2(width), ps2::side_log2(height),
+                                const_cast<void *>(texels), true);
 }
 
 /* texels the game made in memory, as a PVR's chunk holds them: they become

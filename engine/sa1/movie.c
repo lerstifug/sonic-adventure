@@ -22,6 +22,10 @@
 int ps2_mpeg_open(const char *path, double *rate);
 const void *ps2_mpeg_next(int *width, int *height);
 void ps2_mpeg_close(void);
+uint32_t ps2_mpeg_us(void);
+void ps2_mpeg_turn(void);
+uint32_t ps2_mpeg_read_us(uint32_t *read);
+void ps2_textures_quick(int on);
 void sa1_adx_start_file(ADXT adxt, const char *path);
 /* the texture format of the IPU's pictures, RGBA32 in 16 by 16 blocks, which
  * the PS2's raster takes (engine/ps2/gs.cpp) */
@@ -248,16 +252,28 @@ static void movie_close(struct player *p)
  * video's end the last picture stays */
 static void movie_picture(struct player *p, int number)
 {
+    /* the log's timing of the last 60 pictures shown: the pictures decoded
+     * for them, the time decoding and the time making the texture */
+    static uint32_t shown, decodes, decode_us, texture_us, release_us, load_us;
+    uint32_t released_at;
     const void *picture = NULL;
     int w = 0, h = 0;
+    uint32_t began = ps2_mpeg_us(), decoded_at;
 
+    /* the GS may still read the picture shown last */
+    if (p->decoded <= number) {
+        ps2_mpeg_turn();
+    }
     while (p->decoded <= number) {
         if (!(picture = ps2_mpeg_next(&w, &h))) {
             p->pictures = p->decoded;
             break;
         }
         p->decoded++;
+        decodes++;
     }
+    decoded_at = ps2_mpeg_us();
+    decode_us += decoded_at - began;
     if (!picture) {
         return;
     }
@@ -266,6 +282,7 @@ static void movie_picture(struct player *p, int number)
 
     p->width = w;
     p->height = h;
+    ps2_textures_quick(1);
     if (p->shown >= 0) {
         njReleaseTexture(&movie_texlist);
     } else {
@@ -282,6 +299,8 @@ static void movie_picture(struct player *p, int number)
             band_strip[1].v = band_strip[3].v = 0.0F;
         }
     }
+    released_at = ps2_mpeg_us();
+    release_us += released_at - decoded_at;
     movie_texlist.nbTexture = (Uint32)bands;
     for (int i = 0; i < bands; i++) {
         njSetTextureInfo(&movie_band_info[i], (Uint16 *)((uint8_t *)picture + (size_t)i * (size_t)band_h * (size_t)w * 4),
@@ -289,8 +308,26 @@ static void movie_picture(struct player *p, int number)
         njSetTextureName(&movie_band_name[i], &movie_band_info[i], MOVIE_INDEX + (Uint32)i,
                          NJD_TEXATTR_TYPE_MEMORY | NJD_TEXATTR_GLOBALINDEX);
     }
-    njLoadTexture(&movie_texlist);
+    {
+        uint32_t loading = ps2_mpeg_us();
+
+        njLoadTexture(&movie_texlist);
+        load_us += ps2_mpeg_us() - loading;
+    }
+    ps2_textures_quick(0);
     p->shown = p->decoded - 1;
+    texture_us += ps2_mpeg_us() - decoded_at;
+    if (++shown == 60) {
+        uint32_t read, waited = ps2_mpeg_read_us(&read);
+
+        fprintf(stderr,
+                "sa1: the movie's last 60 pictures shown, %d by %d: %u decoded, %u us decoding, %u of them waiting "
+                "for the stream, whose reads took %u, and %u making the texture a picture shown, %u of them the "
+                "last's release and %u the load\n",
+                w, h, (unsigned)decodes, (unsigned)(decode_us / 60), (unsigned)(waited / 60), (unsigned)(read / 60),
+                (unsigned)(texture_us / 60), (unsigned)(release_us / 60), (unsigned)(load_us / 60));
+        shown = decodes = decode_us = texture_us = release_us = load_us = 0;
+    }
 }
 #else
 /* read name's file whole, and split it into the pictures and the ADX file.

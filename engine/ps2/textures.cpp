@@ -852,11 +852,29 @@ extern "C" uint32_t psp_texture_load(uint32_t global_index, const char *name, ui
 /* a load of the game's makes its textures between these: its files stay
  * open till the end, for the next of its textures, and close then unless
  * they stay */
+/* a movie's picture loads as a texture each picture: its texels are the
+ * decoder's, nothing waits on the GS to go, and a wait for the GS to draw
+ * the last picture took 10 ms of the console's each (engine/sa1/movie.c) */
+static int textures_quick;
+
+extern "C" void ps2_textures_quick(int on)
+{
+    textures_quick = on;
+}
+
+/* whether the load is a movie's picture's, which the trace's line of each
+ * texture made leaves out: two lines a picture to a log over the network
+ * took 10 ms of the console's each (engine/psp/sa1/walk.h) */
+extern "C" int ps2_textures_quiet(void)
+{
+    return textures_quick;
+}
+
 extern "C" void ps2_textures_begin(void)
 {
     /* what the last scene drew goes first, its files and the model cache
      * the load forgot, before this load's files come (gs.cpp) */
-    if (tm2_batch == 0) {
+    if (tm2_batch == 0 && !textures_quick) {
         ps2_raster_settle();
     }
     tm2_batch++;

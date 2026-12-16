@@ -354,6 +354,12 @@ void *memalign(size_t align, size_t size);
 #define MODELS_TAKE 4096
 static struct models_kept models_kept_at[MODELS_KEPT];
 static uint32_t models_kept_bytes;
+/* the slots taken, in the order they were: models_forget goes through
+ * these, where a walk of every slot, 426 KB a slot in 52 bytes, missed the
+ * EE's cache at each and took 10 ms of the console's at each load, each
+ * picture of a movie's among them. a slot is freed only there */
+static uint16_t models_taken[MODELS_KEPT];
+static uint32_t models_taken_count;
 
 /* the heap's room the cache leaves the game, and the room under which it
  * goes whole */
@@ -384,11 +390,14 @@ static void models_drop(struct models_kept *k)
 /* the cache goes at each of the game's loads, its meshsets with it */
 static void models_forget(void)
 {
-    for (uint32_t i = 0; i < MODELS_KEPT; i++) {
-        if (models_kept_at[i].set) {
-            models_drop(&models_kept_at[i]);
+    for (uint32_t i = 0; i < models_taken_count; i++) {
+        struct models_kept *k = &models_kept_at[models_taken[i]];
+
+        if (k->set) {
+            models_drop(k);
         }
     }
+    models_taken_count = 0;
 }
 
 /* a hash's next step, a rotate and an xor: it only has to tell a change,
@@ -673,6 +682,8 @@ static const struct models_kept *models_kept_for(const NJS_MODEL *model, const N
         k = free_slot ? free_slot : &models_kept_at[slot];
         if (k->set) {
             models_drop(k);
+        } else {
+            models_taken[models_taken_count++] = (uint16_t)(k - models_kept_at);
         }
         k->set = set;
     }

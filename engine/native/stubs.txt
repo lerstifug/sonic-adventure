@@ -183,6 +183,8 @@ ps2_vu_batch_later                   engine       ps2      a cached batch that b
 ps2_vu_palette                       engine       ps2      the palette a model's batches light by, which goes to VU1's memory
 ps2_textures_begin                   engine       ps2      the start of a load's textures, whose TIM2 files stay open till its end (engine/ps2/textures.cpp)
 ps2_textures_end                     engine       ps2      that load's end, which closes its files unless they stay resident
+ps2_textures_quick                   engine       ps2      a movie's loads of its pictures, which wait on no draw of the GS's (engine/ps2/textures.cpp)
+ps2_textures_quiet                   engine       ps2      whether the load is a movie's picture's, whose textures the trace leaves out (engine/ps2/textures.cpp)
 psp_picture_drop                     engine       psp      a picture the game dropped, whose commands the raster ends unshown
 psp_texture_texels                   engine       psp      the raster's texture of texels the game made in memory
 psp_scene_begin                      engine       psp      the start of a picture in the PSP's scene, which takes the adapter's sprites and runs of triangles as a host's records would (engine/psp/direct.cpp)
