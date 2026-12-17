@@ -226,3 +226,21 @@ after it.
   tags.
 - **No `ExitHandler` in interrupt handlers:** ps2sdk's enables interrupts
   inside the kernel's dispatch.
+
+## Open: textures warp near the camera on a console
+
+On a console, a large textured polygon with a corner close to the view shows
+streaks: the texture smears along one direction near the camera, and a seam
+can show where it meets the next polygon. PCSX2 draws them clean, in its
+software renderer too, so the GS's own arithmetic for a texel from S, T and
+Q is the likely cause: its interpolation keeps fewer bits than a float, and a
+floor's u and v run to hundreds of repeats.
+
+A first try moved each triangle's u and v (send_packet) and each VU1
+batch's (send_vu) down by whole repeats, two at a time so a mirrored copy
+stays aligned, which keeps S and T small. On the console it looked worse,
+and it was taken back before it was committed (2026-12-16). Next to try,
+each checked on a console: splitting triangles whose corners' Q differ by a
+large factor, so no triangle spans both the near and the far; or the same
+shift per strip rather than per batch, should a batch's shift have broken a
+strip that crosses two batches.
